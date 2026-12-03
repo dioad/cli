@@ -72,7 +72,6 @@ func walkConfigFlags(t reflect.Type, flagPrefix string, keyPath []string, explic
 	}
 
 	for field := range t.Fields() {
-		field := field
 		if field.PkgPath != "" && !field.Anonymous {
 			continue
 		}
