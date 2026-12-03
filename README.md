@@ -318,9 +318,25 @@ Startup logs each preset applied with the keys it set.
   override them. Pass the lists to `NewPresetSet` in that order; a later preset
   of the same name replaces an earlier one.
 - `WithConfigPresets(presets)` on `NewConfigCommand` makes `config validate`
-  check the configuration a preset builds, with the same `--preset` and
-  shorthand flags and the file's `preset` list. `preset` is not an unknown key
+  and `config show` use the configuration a preset builds, with the same
+  `--preset` and shorthand flags and the file's `preset` list. `preset` is not an unknown key
   to the strict file check on a command that takes presets.
+
+`config show` prints the configuration a service would run with, and where each
+value comes from, in the order of precedence above (a flag given to the service
+itself is not known to it):
+
+```console
+$ myapp config show --preset nonprod
+# Effective configuration. Flags given to the service itself are not shown.
+identity:
+    url: https://idp.lab.example # preset nonprod
+log:
+    level: debug # file
+```
+
+A value is `default`, `file`, `preset <name>` or `env <VARIABLE>` (with
+`WithConfigEnvPrefix`). A secret held in a `util.MaskedString` is masked.
 
 A preset file looks like this:
 
@@ -350,8 +366,8 @@ Configuration and persistence paths default to container volumes when running in
 See the `example/` directory for a complete working example demonstrating logging configuration and level testing.
 
 [`examples/config-command`](examples/config-command/README.md) shows a service with
-`config validate`, `config example` and `config schema` subcommands, from
-`cli.NewConfigCommand`. [Config keys for Dioad services](doc/config-keys.md)
+`config validate`, `config example`, `config schema` and `config show`
+subcommands, from `cli.NewConfigCommand`. [Config keys for Dioad services](doc/config-keys.md)
 records the key vocabulary the services share and how keys, flags and
 environment variables relate.
 

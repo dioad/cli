@@ -102,7 +102,7 @@ func WithConfigSchemaHelp(text string) ConfigCommandOpt {
 	return func(c *configCommand) { c.schemaHelp = text }
 }
 
-// NewConfigCommand returns a "config" command with three subcommands, for a
+// NewConfigCommand returns a "config" command with four subcommands, for a
 // service whose config type is built by newConfig and described as kind (for
 // example "accounting"):
 //
@@ -113,6 +113,8 @@ func WithConfigSchemaHelp(text string) ConfigCommandOpt {
 //     It checks the file alone unless WithConfigEnvPrefix is given.
 //   - example prints an example config file listing every setting.
 //   - schema prints the JSON Schema of the config file.
+//   - show prints the configuration the service would run with, and where each
+//     value comes from: its default, the file, a preset or the environment.
 //
 // newConfig should return the config with its defaults set, so the example shows
 // them. Add the command to the service's root with AddCommand; it reads no
@@ -133,7 +135,7 @@ func NewConfigCommand(kind string, newConfig func() Validator, opts ...ConfigCom
 		Use:   "config",
 		Short: fmt.Sprintf("Check, show and describe the %s config file", kind),
 	}
-	cmd.AddCommand(c.validateCommand(kind, newConfig), c.exampleCommand(kind), c.schemaCommand(kind))
+	cmd.AddCommand(c.validateCommand(kind, newConfig), c.exampleCommand(kind), c.schemaCommand(kind), c.showCommand(kind, newConfig))
 
 	return cmd
 }

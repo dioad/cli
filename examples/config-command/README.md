@@ -49,6 +49,17 @@ Error: greeter.yaml: 2 configuration problem(s) found (environment overrides not
 
 `config schema` prints a JSON Schema for editors and validators.
 
+`config show` prints the configuration `run` would use and where each value
+comes from, so you can see which of a default, the file or an environment
+variable won:
+
+```console
+$ GREETER_REPEAT=2 go run ./examples/config-command config show --config greeter.yaml
+greeting: hello # default
+repeat: 2 # env GREETER_REPEAT
+...
+```
+
 The flags follow the config keys: `management.listen-address` is
 `--management-listen-address` on `run`. See
 [Config keys for Dioad services](../../doc/config-keys.md) for the vocabulary.
