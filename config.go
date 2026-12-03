@@ -176,6 +176,14 @@ func InitConfig(orgName, appName string, cmd *cobra.Command, cfg any, opts ...In
 		return nil, err
 	}
 
+	var applied []appliedPreset
+	if presets := runOptionsFromContext(cmd.Context()).presets; presets != nil {
+		applied, err = presets.apply(cmd.Context(), v, presetNames(v, cmd.Flags()))
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	var c CommonConfig
 
 	err = UnmarshalConfig(v, &c)
@@ -186,6 +194,7 @@ func InitConfig(orgName, appName string, cmd *cobra.Command, cfg any, opts ...In
 	if options.configureLogging {
 		logging.ConfigureProcessLogging(c.Logging)
 	}
+	logApplied(applied)
 
 	err = UnmarshalConfig(v, cfg)
 	if err != nil {
@@ -576,7 +585,7 @@ func CobraRunE[T any](execFunc func(context.Context, *T) error, opt ...CobraOpt[
 		var configFile string
 		var fileErr error
 		if runOpts.checkFile != nil {
-			configFile, fileErr = checkConfigFile(orgName, appName, cmd, runOpts.checkFile)
+			configFile, fileErr = checkConfigFile(orgName, appName, cmd, ignoringPreset(runOpts))
 		}
 
 		_, err := InitConfig(orgName, appName, cmd, &cfg)

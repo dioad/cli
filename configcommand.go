@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 )
 
 // ConfigCommandOpt is a functional option for NewConfigCommand.
@@ -17,6 +18,7 @@ type configCommand struct {
 	example        func() ([]byte, error)
 	schema         func() ([]byte, error)
 	schemaVariants []schemaVariant
+	presets        *PresetSet
 	validateHelp   string
 	exampleHelp    string
 	schemaHelp     string
@@ -71,6 +73,15 @@ func WithConfigSchemaVariant(name, usage string, schema func() ([]byte, error)) 
 // Without this option "config validate" checks the file alone.
 func WithConfigEnvPrefix(appName string) ConfigCommandOpt {
 	return func(c *configCommand) { c.envPrefix = appName }
+}
+
+// WithConfigPresets makes "config validate" check the configuration the service
+// would build with presets applied, so it answers whether the service would
+// start with them. It gets the same --preset and shorthand flags as the
+// service, and reads the file's preset list when none is given. set should be
+// the one passed to WithPresets.
+func WithConfigPresets(set *PresetSet) ConfigCommandOpt {
+	return func(c *configCommand) { c.presets = set }
 }
 
 // WithConfigValidateHelp adds text to the end of the help "config validate"
@@ -152,10 +163,22 @@ startup, all together. Exits non-zero if any problem is found.`, kind)
 				}
 			}
 
+			if c.presets != nil {
+				flagged, err := cmd.Flags().GetStringSlice(PresetKey)
+				if err != nil {
+					return err
+				}
+				extra := presetNames(viper.New(), cmd.Flags())
+				opts = append(opts, WithConfigFilePresets(c.presets, splitPresetNames(flagged), extra...))
+			}
+
 			return ValidateConfigFile(cmd.OutOrStdout(), cmd.Flag("config").Value.String(), newConfig(), opts...)
 		},
 	}
 	cmd.Flags().StringP("config", "c", c.defaultFile, "config file to check")
+	if c.presets != nil {
+		registerPresetFlags(cmd.Flags(), c.presets)
+	}
 	if c.envPrefix != "" {
 		cmd.Flags().Bool(ignoreEnvFlag, false, "check the file by itself, without environment variable overrides")
 	}
