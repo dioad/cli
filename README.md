@@ -311,8 +311,18 @@ flag of that name. Presets that declare each other in `Conflicts` cannot be
 chosen together, and an unknown name is an error listing the available ones.
 Startup logs each preset applied with the keys it set.
 
+- `Default: true` (`default: true` in a preset file) makes a preset apply
+  whenever the command runs, before any preset chosen by name, so its values
+  are the command's defaults. A preset chosen by name that conflicts with a
+  default one, in either direction, replaces it: with `nonprod` as the default
+  and `Conflicts: ["nonprod"]` on `prod`, `--preset prod` gives production and
+  none of nonprod's values. Two default presets must not conflict.
 - `Compute` gives a preset values that are only known at startup, such as an
-  address of the machine; they replace the static values of the same key.
+  address of the machine; they replace the static values of the same key. It
+  can call `cli.ExplicitKey(ctx, "some.key")` to find out whether the operator
+  already set a key by flag, environment variable or config file, and return
+  nothing for it, so a value the operator chose is never blocked by a
+  computation that fails or guesses.
 - `LoadPresetFS` and `LoadPresetDir` read presets from YAML, so a service can
   ship its environments as embedded data and let a user directory add or
   override them. Pass the lists to `NewPresetSet` in that order; a later preset

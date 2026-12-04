@@ -178,7 +178,7 @@ func InitConfig(orgName, appName string, cmd *cobra.Command, cfg any, opts ...In
 
 	var applied []appliedPreset
 	if presets := runOptionsFromContext(cmd.Context()).presets; presets != nil {
-		applied, err = presets.apply(cmd.Context(), v, presetNames(v, cmd.Flags()))
+		applied, err = presets.apply(cmd.Context(), v, presetNames(v, cmd.Flags()), v.IsSet)
 		if err != nil {
 			return nil, err
 		}

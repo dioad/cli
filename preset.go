@@ -51,13 +51,23 @@ type Preset struct {
 	// Conflicts names presets that cannot be chosen with this one.
 	Conflicts []string
 
+	// Default makes the preset apply whenever the command runs, before any
+	// preset chosen by name, so its values are the command's defaults. A preset
+	// chosen by name that conflicts with a default preset, in either direction,
+	// replaces it instead of being an error: a default environment gives way to
+	// the environment you ask for. Two default presets must not conflict.
+	Default bool
+
 	// Values are the config keys the preset sets. Keys may be nested maps or
 	// dotted paths, as in a config file.
 	Values map[string]any
 
 	// Compute returns values that cannot be known until the command starts,
 	// such as an address of the machine. They are applied after Values and
-	// replace any of the same key.
+	// replace any of the same key. It can ask ExplicitKey whether the operator
+	// has already set a key by flag, environment variable or config file, and
+	// leave it out of the result, so a value the operator chose is never
+	// blocked by a computation that fails or guesses.
 	Compute func(ctx context.Context) (map[string]any, error)
 }
 
@@ -88,6 +98,13 @@ func NewPresetSet(presets ...Preset) (*PresetSet, error) {
 	}
 
 	set := &PresetSet{presets: kept}
+	for _, p := range kept {
+		for _, other := range kept {
+			if p.Default && other.Default && slices.Contains(p.Conflicts, other.Name) {
+				return nil, fmt.Errorf("cli: default presets %q and %q conflict", p.Name, other.Name)
+			}
+		}
+	}
 	shorthands := map[string]string{}
 	for _, p := range kept {
 		for _, c := range p.Conflicts {
@@ -137,6 +154,7 @@ type presetFile struct {
 	Summary   string         `yaml:"summary"`
 	Shorthand string         `yaml:"shorthand"`
 	Conflicts []string       `yaml:"conflicts"`
+	Default   bool           `yaml:"default"`
 	Values    map[string]any `yaml:"values"`
 }
 
@@ -145,6 +163,7 @@ type presetFile struct {
 //	summary: What the preset is for.
 //	shorthand: dev          # optional
 //	conflicts: [prod]       # optional
+//	default: true           # optional: apply without being chosen
 //	values:
 //	  log:
 //	    level: debug
@@ -158,7 +177,7 @@ func ParsePreset(name string, data []byte) (Preset, error) {
 		return Preset{}, fmt.Errorf("cli: preset %q: %w", name, err)
 	}
 
-	return Preset{Name: name, Summary: f.Summary, Shorthand: f.Shorthand, Conflicts: f.Conflicts, Values: f.Values}, nil
+	return Preset{Name: name, Summary: f.Summary, Shorthand: f.Shorthand, Conflicts: f.Conflicts, Default: f.Default, Values: f.Values}, nil
 }
 
 // LoadPresetFS reads every .yaml and .yml file in dir of fsys as a preset named
@@ -237,6 +256,9 @@ func (s *PresetSet) describe() string {
 	parts := make([]string, len(s.presets))
 	for i, p := range s.presets {
 		parts[i] = p.Name
+		if p.Default {
+			parts[i] += " [default]"
+		}
 		if p.Summary != "" {
 			parts[i] += " (" + p.Summary + ")"
 		}
@@ -282,27 +304,50 @@ type appliedPreset struct {
 	keys []string
 }
 
-// apply sets the values of the named presets as defaults in v, in order.
-func (s *PresetSet) apply(ctx context.Context, v *viper.Viper, names []string) ([]appliedPreset, error) {
-	chosen := make([]*Preset, 0, len(names))
+// explicitKeyContextKey carries the function ExplicitKey calls.
+type explicitKeyContextKey struct{}
+
+// ExplicitKey reports whether the operator has set key, a dotted config key,
+// by flag, environment variable or config file, as opposed to a default or a
+// preset. A Preset's Compute function calls it with the context it is given.
+// It reports false for a context that did not come from a preset.
+func ExplicitKey(ctx context.Context, key string) bool {
+	explicit, _ := ctx.Value(explicitKeyContextKey{}).(func(string) bool)
+
+	return explicit != nil && explicit(strings.ToLower(key))
+}
+
+// apply sets the values of the default presets and then the named presets as
+// defaults in v, in order. explicit reports whether a key was set by a flag,
+// the environment or the config file.
+func (s *PresetSet) apply(ctx context.Context, v *viper.Viper, names []string, explicit func(string) bool) ([]appliedPreset, error) {
+	named := make([]*Preset, 0, len(names))
 	for _, name := range names {
 		p := s.lookup(name)
 		if p == nil {
 			return nil, fmt.Errorf("unknown preset %q: available presets are %s", name, strings.Join(s.Names(), ", "))
 		}
-		chosen = append(chosen, p)
+		named = append(named, p)
 	}
-	for _, p := range chosen {
-		for _, other := range chosen {
+	for _, p := range named {
+		for _, other := range named {
 			if slices.Contains(p.Conflicts, other.Name) {
 				return nil, fmt.Errorf("presets %q and %q cannot be used together", p.Name, other.Name)
 			}
 		}
 	}
 
+	chosen := s.defaultsNotReplacedBy(named)
+	chosen = append(chosen, named...)
+
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if explicit == nil {
+		explicit = func(string) bool { return false }
+	}
+	ctx = context.WithValue(ctx, explicitKeyContextKey{}, explicit)
+
 	applied := make([]appliedPreset, 0, len(chosen))
 	for _, p := range chosen {
 		values := p.Values
@@ -323,6 +368,26 @@ func (s *PresetSet) apply(ctx context.Context, v *viper.Viper, names []string) (
 	}
 
 	return applied, nil
+}
+
+// defaultsNotReplacedBy returns the default presets that no preset in named
+// replaces: one that is itself named, or that conflicts with a named preset.
+func (s *PresetSet) defaultsNotReplacedBy(named []*Preset) []*Preset {
+	var defaults []*Preset
+	for i := range s.presets {
+		d := &s.presets[i]
+		if !d.Default {
+			continue
+		}
+		replaced := slices.ContainsFunc(named, func(p *Preset) bool {
+			return p.Name == d.Name || slices.Contains(p.Conflicts, d.Name) || slices.Contains(d.Conflicts, p.Name)
+		})
+		if !replaced {
+			defaults = append(defaults, d)
+		}
+	}
+
+	return defaults
 }
 
 // logApplied reports the presets in effect and the keys each set.
