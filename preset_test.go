@@ -342,3 +342,146 @@ func ExampleWithPresets() {
 	// Output:
 	// https://lab.example true
 }
+
+func defaultedPresets(t *testing.T) *cli.PresetSet {
+	t.Helper()
+	set, err := cli.NewPresetSet(
+		cli.Preset{Name: "nonprod", Default: true, Conflicts: []string{"prod"}, Values: map[string]any{"endpoint": "https://lab.example", "listen": ":lab"}},
+		cli.Preset{Name: "prod", Conflicts: []string{"nonprod"}, Values: map[string]any{"endpoint": "https://prod.example"}},
+		cli.Preset{Name: "dev", Values: map[string]any{"debug": true, "listen": ":dev"}},
+	)
+	require.NoError(t, err)
+
+	return set
+}
+
+func TestDefaultPresets_ApplyWithoutBeingChosen(t *testing.T) {
+	got, err := runPresetCommand(t, defaultedPresets(t), "")
+
+	require.NoError(t, err)
+	assert.Equal(t, "https://lab.example", got.Endpoint)
+	assert.Equal(t, ":lab", got.Listen)
+}
+
+func TestDefaultPresets_ChosenPresetsLayerOnTop(t *testing.T) {
+	got, err := runPresetCommand(t, defaultedPresets(t), "", "--preset", "dev")
+
+	require.NoError(t, err)
+	assert.Equal(t, "https://lab.example", got.Endpoint, "the default still applies")
+	assert.Equal(t, ":dev", got.Listen, "a chosen preset overrides the default's values")
+	assert.True(t, got.Debug)
+}
+
+func TestDefaultPresets_AreReplacedByAConflictingChoice(t *testing.T) {
+	got, err := runPresetCommand(t, defaultedPresets(t), "", "--preset", "prod")
+
+	require.NoError(t, err, "choosing prod replaces the default nonprod rather than conflicting with it")
+	assert.Equal(t, "https://prod.example", got.Endpoint)
+	assert.Equal(t, ":default", got.Listen, "none of the replaced default's values remain")
+}
+
+func TestDefaultPresets_ChoosingTheDefaultByNameChangesNothing(t *testing.T) {
+	got, err := runPresetCommand(t, defaultedPresets(t), "", "--preset", "nonprod")
+
+	require.NoError(t, err)
+	assert.Equal(t, "https://lab.example", got.Endpoint)
+}
+
+func TestDefaultPresets_FileAndFlagsStillWin(t *testing.T) {
+	file := writeFile(t, "endpoint: https://file.example\n")
+
+	got, err := runPresetCommand(t, defaultedPresets(t), "", "--config", file, "--listen", ":flag")
+
+	require.NoError(t, err)
+	assert.Equal(t, "https://file.example", got.Endpoint)
+	assert.Equal(t, ":flag", got.Listen)
+}
+
+func TestNewPresetSet_RejectsConflictingDefaults(t *testing.T) {
+	t.Parallel()
+
+	_, err := cli.NewPresetSet(
+		cli.Preset{Name: "a", Default: true, Conflicts: []string{"b"}},
+		cli.Preset{Name: "b", Default: true},
+	)
+
+	require.ErrorContains(t, err, `default presets "a" and "b" conflict`)
+}
+
+func TestParsePreset_ReadsDefault(t *testing.T) {
+	t.Parallel()
+
+	p, err := cli.ParsePreset("nonprod", []byte("default: true\n"))
+
+	require.NoError(t, err)
+	assert.True(t, p.Default)
+}
+
+func TestPresets_ComputeSeesKeysTheOperatorSet(t *testing.T) {
+	compute := func(ctx context.Context) (map[string]any, error) {
+		if cli.ExplicitKey(ctx, "listen") {
+			return nil, nil
+		}
+
+		return nil, errors.New("cannot pick an address")
+	}
+	set, err := cli.NewPresetSet(cli.Preset{Name: "lan", Values: map[string]any{"endpoint": "e"}, Compute: compute})
+	require.NoError(t, err)
+
+	_, err = runPresetCommand(t, set, "", "--preset", "lan")
+	require.ErrorContains(t, err, "cannot pick an address")
+
+	got, err := runPresetCommand(t, set, "", "--preset", "lan", "--listen", ":flag")
+	require.NoError(t, err, "a flag counts as explicit")
+	assert.Equal(t, ":flag", got.Listen)
+
+	t.Setenv("PRESETTEST_LISTEN", ":env")
+	got, err = runPresetCommand(t, set, "", "--preset", "lan")
+	require.NoError(t, err, "an environment variable counts as explicit")
+	assert.Equal(t, ":env", got.Listen)
+}
+
+func TestPresets_ComputeSeesKeysTheFileSet(t *testing.T) {
+	set, err := cli.NewPresetSet(cli.Preset{Name: "lan", Values: map[string]any{"endpoint": "e"}, Compute: func(ctx context.Context) (map[string]any, error) {
+		if cli.ExplicitKey(ctx, "listen") {
+			return nil, nil
+		}
+
+		return nil, errors.New("cannot pick an address")
+	}})
+	require.NoError(t, err)
+	file := writeFile(t, "listen: ':file'\n")
+
+	got, err := runPresetCommand(t, set, "", "--config", file, "--preset", "lan")
+	require.NoError(t, err)
+	assert.Equal(t, ":file", got.Listen)
+
+	root := &cobra.Command{Use: "svc"}
+	root.AddCommand(cli.NewConfigCommand("svc", func() cli.Validator { return &presetConfig{} }, cli.WithConfigPresets(set)))
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs([]string{"config", "validate", "--config", file, "--preset", "lan"})
+	require.NoError(t, root.Execute(), out.String())
+
+	root = &cobra.Command{Use: "svc"}
+	root.AddCommand(cli.NewConfigCommand("svc", func() cli.Validator { return &presetConfig{} }, cli.WithConfigPresets(set)))
+	out.Reset()
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs([]string{"config", "show", "--config", file, "--preset", "lan"})
+	require.NoError(t, root.Execute(), out.String())
+	assert.Contains(t, out.String(), "listen: :file # file")
+}
+
+func TestConfigShow_NamesTheDefaultPreset(t *testing.T) {
+	root := &cobra.Command{Use: "svc"}
+	root.AddCommand(cli.NewConfigCommand("svc", func() cli.Validator { return &presetConfig{} }, cli.WithConfigPresets(defaultedPresets(t))))
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetArgs([]string{"config", "show"})
+
+	require.NoError(t, root.Execute())
+
+	assert.Contains(t, out.String(), "endpoint: https://lab.example # preset nonprod")
+}

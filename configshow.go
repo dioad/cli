@@ -116,20 +116,20 @@ func showConfig(w io.Writer, path string, cfg any, options validateConfigFileOpt
 		fileKeys = fileOnly.AllKeys()
 	}
 
-	presetOf := map[string]string{}
+	s := &showSources{envPrefix: options.envPrefix, fileKeys: fileKeys, presetOf: map[string]string{}}
 	if options.presets != nil {
 		names := options.presetNames
 		if len(names) == 0 {
 			names = presetNames(v, pflag.NewFlagSet("", pflag.ContinueOnError))
 		}
 		names = append(slices.Clone(names), options.presetExtra...)
-		applied, err := options.presets.apply(context.Background(), v, names)
+		applied, err := options.presets.apply(context.Background(), v, names, s.explicit)
 		if err != nil {
 			return err
 		}
 		for _, a := range applied {
 			for _, key := range a.keys {
-				presetOf[key] = a.name
+				s.presetOf[key] = a.name
 			}
 		}
 	}
@@ -138,7 +138,6 @@ func showConfig(w io.Writer, path string, cfg any, options validateConfigFileOpt
 		return err
 	}
 
-	s := &showSources{envPrefix: options.envPrefix, fileKeys: fileKeys, presetOf: presetOf}
 	node := s.structNode(root, "")
 	node.HeadComment = "Effective configuration. Flags given to the service itself are not shown."
 	out, err := yaml.Marshal(node)
@@ -239,6 +238,16 @@ func (s *showSources) valueNode(v reflect.Value, key string) *yaml.Node {
 }
 
 var textMarshaler = reflect.TypeFor[encoding.TextMarshaler]()
+
+// explicit reports whether key was set by the environment or the file, which
+// is what a preset's Compute function may ask.
+func (s *showSources) explicit(key string) bool {
+	if s.envPrefix != "" && os.Getenv(envVarName(s.envPrefix, key)) != "" {
+		return true
+	}
+
+	return hasKey(s.fileKeys, key)
+}
 
 // source names where the value of key came from, in the order of precedence.
 func (s *showSources) source(key string) string {

@@ -123,7 +123,7 @@ func decodeConfigFile(path string, out any, options validateConfigFileOptions) e
 			names = presetNames(v, pflag.NewFlagSet("", pflag.ContinueOnError))
 		}
 		names = append(slices.Clone(names), options.presetExtra...)
-		if _, err := options.presets.apply(context.Background(), v, names); err != nil {
+		if _, err := options.presets.apply(context.Background(), v, names, v.IsSet); err != nil {
 			return err
 		}
 		settings := v.AllSettings()
