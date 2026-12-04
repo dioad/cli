@@ -1,0 +1,265 @@
+package cli
+
+import (
+	"context"
+	"encoding"
+	"fmt"
+	"io"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+	"github.com/spf13/viper"
+	"go.yaml.in/yaml/v3"
+)
+
+// Where a value shown by "config show" came from.
+const (
+	sourceDefault = "default"
+	sourceFile    = "file"
+	sourceEnv     = "env"
+	sourcePreset  = "preset"
+)
+
+func (c *configCommand) showCommand(kind string, newConfig func() Validator) *cobra.Command {
+	long := fmt.Sprintf(`Print the configuration the %[1]s would run with, and where each value comes
+from: its default, the config file, a preset, or an environment variable.
+
+Values are resolved as the %[1]s resolves them at startup, in this order of
+precedence: environment variable, config file, preset, default. A flag given
+to the %[1]s itself is not known here and is not shown. A secret is masked.`, kind)
+
+	cmd := &cobra.Command{
+		Use:          "show",
+		Short:        fmt.Sprintf("Print the effective %s config with the source of each value", kind),
+		Long:         withHelp(long, c.envShowHelp()),
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			options := validateConfigFileOptions{}
+			if c.envPrefix != "" {
+				ignoreEnv, err := cmd.Flags().GetBool(ignoreEnvFlag)
+				if err != nil {
+					return err
+				}
+				if !ignoreEnv {
+					options.envPrefix = c.envPrefix
+				}
+			}
+			if c.presets != nil {
+				flagged, err := cmd.Flags().GetStringSlice(PresetKey)
+				if err != nil {
+					return err
+				}
+				options.presets = c.presets
+				options.presetNames = splitPresetNames(flagged)
+				options.presetExtra = presetNames(viper.New(), cmd.Flags())
+			}
+
+			return showConfig(cmd.OutOrStdout(), cmd.Flag("config").Value.String(), newConfig(), options)
+		},
+	}
+	cmd.Flags().StringP("config", "c", c.defaultFile, "config file to read")
+	if c.presets != nil {
+		registerPresetFlags(cmd.Flags(), c.presets)
+	}
+	if c.envPrefix != "" {
+		cmd.Flags().Bool(ignoreEnvFlag, false, "show the file and presets by themselves, without environment variable overrides")
+	}
+
+	return cmd
+}
+
+func (c *configCommand) envShowHelp() string {
+	if c.envPrefix == "" {
+		return "Environment variables are not applied."
+	}
+
+	return fmt.Sprintf("Environment variables override settings as they do at startup: %s overrides section.some-key. Use --%s to leave them out.",
+		envVarName(c.envPrefix, "section.some-key"), ignoreEnvFlag)
+}
+
+// showConfig resolves cfg, a pointer to a config struct holding its defaults,
+// from the file at path (when not empty), the presets and the environment in
+// options, and writes it as YAML with the source of each value as a comment.
+func showConfig(w io.Writer, path string, cfg any, options validateConfigFileOptions) error {
+	root, ok := structValue(reflect.ValueOf(cfg))
+	if !ok {
+		return fmt.Errorf("cli: config show needs a pointer to a struct, got %T", cfg)
+	}
+
+	v := viper.New()
+	if options.envPrefix != "" {
+		configureEnv(v, options.envPrefix)
+	}
+
+	defaults := map[string]any{}
+	collectDefaults(root, "", defaults)
+	for key, value := range defaults {
+		v.SetDefault(key, value)
+	}
+
+	var fileKeys []string
+	if path != "" {
+		v.SetConfigFile(path)
+		if err := v.ReadInConfig(); err != nil {
+			return fmt.Errorf("reading config file: %w", err)
+		}
+		fileOnly := viper.New()
+		fileOnly.SetConfigFile(path)
+		if err := fileOnly.ReadInConfig(); err != nil {
+			return fmt.Errorf("reading config file: %w", err)
+		}
+		fileKeys = fileOnly.AllKeys()
+	}
+
+	presetOf := map[string]string{}
+	if options.presets != nil {
+		names := options.presetNames
+		if len(names) == 0 {
+			names = presetNames(v, pflag.NewFlagSet("", pflag.ContinueOnError))
+		}
+		names = append(slices.Clone(names), options.presetExtra...)
+		applied, err := options.presets.apply(context.Background(), v, names)
+		if err != nil {
+			return err
+		}
+		for _, a := range applied {
+			for _, key := range a.keys {
+				presetOf[key] = a.name
+			}
+		}
+	}
+
+	if err := UnmarshalConfig(v, cfg); err != nil {
+		return err
+	}
+
+	s := &showSources{envPrefix: options.envPrefix, fileKeys: fileKeys, presetOf: presetOf}
+	node := s.structNode(root, "")
+	node.HeadComment = "Effective configuration. Flags given to the service itself are not shown."
+	out, err := yaml.Marshal(node)
+	if err != nil {
+		return fmt.Errorf("cli: rendering config: %w", err)
+	}
+	_, err = w.Write(out)
+
+	return err
+}
+
+// collectDefaults records, under their dotted keys, the leaf values v holds,
+// so viper knows every key the config has and can apply an environment
+// variable to it. A nil pointer block has no defaults.
+func collectDefaults(v reflect.Value, prefix string, out map[string]any) {
+	for _, f := range configFields(v) {
+		key := prefix + f.key
+		if f.value.Kind() == reflect.Pointer && f.value.IsNil() {
+			continue
+		}
+		if inner, ok := structValue(f.value); ok && !isStringerStruct(inner) {
+			collectDefaults(inner, key+".", out)
+			continue
+		}
+		out[key] = scalarOrCollection(indirect(f.value))
+	}
+}
+
+func indirect(v reflect.Value) reflect.Value {
+	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return v
+		}
+		v = v.Elem()
+	}
+
+	return v
+}
+
+// isStringerStruct reports whether v is a struct that renders itself as a
+// string, as a masked secret does.
+func isStringerStruct(v reflect.Value) bool {
+	if v.Kind() != reflect.Struct {
+		return false
+	}
+	_, ok := v.Interface().(fmt.Stringer)
+
+	return ok
+}
+
+// showSources says where each key of a resolved config came from.
+type showSources struct {
+	envPrefix string
+	fileKeys  []string
+	presetOf  map[string]string
+}
+
+func (s *showSources) structNode(v reflect.Value, prefix string) *yaml.Node {
+	node := &yaml.Node{Kind: yaml.MappingNode}
+	for _, f := range configFields(v) {
+		key := prefix + f.key
+		keyNode := &yaml.Node{Kind: yaml.ScalarNode, Value: f.key, HeadComment: f.desc}
+		node.Content = append(node.Content, keyNode, s.valueNode(f.value, key))
+	}
+
+	return node
+}
+
+func (s *showSources) valueNode(v reflect.Value, key string) *yaml.Node {
+	if v.Kind() == reflect.Pointer && v.IsNil() {
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null", LineComment: sourceDefault + " (not set)"}
+	}
+	if inner, ok := structValue(v); ok && !isStringerStruct(inner) {
+		return s.structNode(inner, key+".")
+	}
+
+	v = indirect(v)
+	node := &yaml.Node{}
+	var value any
+	switch {
+	case isStringerStruct(v):
+		value = v.Interface().(fmt.Stringer).String()
+	case v.Type() != durationType && v.Type().Implements(textMarshaler):
+		text, err := v.Interface().(encoding.TextMarshaler).MarshalText()
+		if err == nil {
+			value = string(text)
+		}
+	}
+	if value == nil {
+		value = scalarOrCollection(v)
+	}
+	if err := node.Encode(value); err != nil {
+		node = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
+	}
+	node.LineComment = s.source(key)
+
+	return node
+}
+
+var textMarshaler = reflect.TypeFor[encoding.TextMarshaler]()
+
+// source names where the value of key came from, in the order of precedence.
+func (s *showSources) source(key string) string {
+	if s.envPrefix != "" {
+		name := envVarName(s.envPrefix, key)
+		if os.Getenv(name) != "" {
+			return sourceEnv + " " + name
+		}
+	}
+	if hasKey(s.fileKeys, key) {
+		return sourceFile
+	}
+	for k, name := range s.presetOf {
+		if k == key || strings.HasPrefix(k, key+".") {
+			return sourcePreset + " " + name
+		}
+	}
+
+	return sourceDefault
+}
+
+func hasKey(keys []string, key string) bool {
+	return slices.ContainsFunc(keys, func(k string) bool { return k == key || strings.HasPrefix(k, key+".") })
+}

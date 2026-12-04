@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 )
 
 // ConfigCommandOpt is a functional option for NewConfigCommand.
@@ -17,6 +18,7 @@ type configCommand struct {
 	example        func() ([]byte, error)
 	schema         func() ([]byte, error)
 	schemaVariants []schemaVariant
+	presets        *PresetSet
 	validateHelp   string
 	exampleHelp    string
 	schemaHelp     string
@@ -73,6 +75,15 @@ func WithConfigEnvPrefix(appName string) ConfigCommandOpt {
 	return func(c *configCommand) { c.envPrefix = appName }
 }
 
+// WithConfigPresets makes "config validate" check the configuration the service
+// would build with presets applied, so it answers whether the service would
+// start with them. It gets the same --preset and shorthand flags as the
+// service, and reads the file's preset list when none is given. set should be
+// the one passed to WithPresets.
+func WithConfigPresets(set *PresetSet) ConfigCommandOpt {
+	return func(c *configCommand) { c.presets = set }
+}
+
 // WithConfigValidateHelp adds text to the end of the help "config validate"
 // prints, for what the service's checks do and do not cover.
 func WithConfigValidateHelp(text string) ConfigCommandOpt {
@@ -91,7 +102,7 @@ func WithConfigSchemaHelp(text string) ConfigCommandOpt {
 	return func(c *configCommand) { c.schemaHelp = text }
 }
 
-// NewConfigCommand returns a "config" command with three subcommands, for a
+// NewConfigCommand returns a "config" command with four subcommands, for a
 // service whose config type is built by newConfig and described as kind (for
 // example "accounting"):
 //
@@ -102,6 +113,8 @@ func WithConfigSchemaHelp(text string) ConfigCommandOpt {
 //     It checks the file alone unless WithConfigEnvPrefix is given.
 //   - example prints an example config file listing every setting.
 //   - schema prints the JSON Schema of the config file.
+//   - show prints the configuration the service would run with, and where each
+//     value comes from: its default, the file, a preset or the environment.
 //
 // newConfig should return the config with its defaults set, so the example shows
 // them. Add the command to the service's root with AddCommand; it reads no
@@ -122,7 +135,7 @@ func NewConfigCommand(kind string, newConfig func() Validator, opts ...ConfigCom
 		Use:   "config",
 		Short: fmt.Sprintf("Check, show and describe the %s config file", kind),
 	}
-	cmd.AddCommand(c.validateCommand(kind, newConfig), c.exampleCommand(kind), c.schemaCommand(kind))
+	cmd.AddCommand(c.validateCommand(kind, newConfig), c.exampleCommand(kind), c.schemaCommand(kind), c.showCommand(kind, newConfig))
 
 	return cmd
 }
@@ -152,10 +165,22 @@ startup, all together. Exits non-zero if any problem is found.`, kind)
 				}
 			}
 
+			if c.presets != nil {
+				flagged, err := cmd.Flags().GetStringSlice(PresetKey)
+				if err != nil {
+					return err
+				}
+				extra := presetNames(viper.New(), cmd.Flags())
+				opts = append(opts, WithConfigFilePresets(c.presets, splitPresetNames(flagged), extra...))
+			}
+
 			return ValidateConfigFile(cmd.OutOrStdout(), cmd.Flag("config").Value.String(), newConfig(), opts...)
 		},
 	}
 	cmd.Flags().StringP("config", "c", c.defaultFile, "config file to check")
+	if c.presets != nil {
+		registerPresetFlags(cmd.Flags(), c.presets)
+	}
 	if c.envPrefix != "" {
 		cmd.Flags().Bool(ignoreEnvFlag, false, "check the file by itself, without environment variable overrides")
 	}

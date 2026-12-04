@@ -18,6 +18,7 @@ A runnable service that follows these rules, with `config validate`,
 | TLS for a listener | `tls-server` | Not `tls-server-config`: the type says it is config. |
 | TLS for an outbound connection | `tls-client` | Not `tls-client-config`. |
 | Time to keep serving after a stop request | `drain-delay` | One key, a duration (`5s`). A load balancer sees the service not ready for this long before it stops. |
+| Named groups of settings | `preset` | A list of preset names (`preset: [nonprod]`), also `--preset a,b` and `<APP>_PRESET`. Presets set keys below the file, the environment and flags. See [Presets](../README.md#presets). |
 | Listening without authentication | `allow-unauthenticated`, and `allow-unauthenticated-non-loopback` | The second, narrower key lets a listener that is not on loopback run without authentication. Without it, such a listener is rejected unless the TLS config requires client certificates. Set it only when the network in front of the listener is trusted. |
 
 `connect` implements `tls-server`, `tls-client`, `drain-delay`, `management.*`

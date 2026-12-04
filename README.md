@@ -271,6 +271,84 @@ Example:
 MYAPP_LOG_LEVEL=debug MYAPP_PORT=9000 ./myapp
 ```
 
+### Presets
+
+A preset is a named group of settings that belong together, such as an
+environment's identity provider and endpoint, or the handful of settings a
+feature needs. Choosing one sets those keys below the config file, the
+environment and flags, so anything set explicitly still wins:
+
+1. flag
+2. environment variable
+3. config file
+4. presets (a later preset replaces an earlier one)
+5. flag and Go defaults
+
+```go
+presets, err := cli.NewPresetSet(
+	cli.Preset{Name: "nonprod", Summary: "lab environment", Values: map[string]any{
+		"identity": map[string]any{"url": "https://idp.lab.example"},
+	}},
+	cli.Preset{Name: "dev", Summary: "development settings", Shorthand: "dev", Values: map[string]any{
+		"log": map[string]any{"level": "debug"},
+	}},
+)
+
+cmd := cli.NewCommand(&cobra.Command{Use: "start"}, start, &ServerConfig{},
+	cli.WithPresets(presets))
+```
+
+The command then takes `--preset nonprod,dev` (or `--preset nonprod --preset dev`),
+`MYAPP_PRESET=nonprod`, or a list in the config file:
+
+```yaml
+preset: [nonprod]
+```
+
+A flag replaces the environment's and the file's list. A preset that sets
+`dev` as its `Shorthand` also adds `--dev`, unless the command already has a
+flag of that name. Presets that declare each other in `Conflicts` cannot be
+chosen together, and an unknown name is an error listing the available ones.
+Startup logs each preset applied with the keys it set.
+
+- `Compute` gives a preset values that are only known at startup, such as an
+  address of the machine; they replace the static values of the same key.
+- `LoadPresetFS` and `LoadPresetDir` read presets from YAML, so a service can
+  ship its environments as embedded data and let a user directory add or
+  override them. Pass the lists to `NewPresetSet` in that order; a later preset
+  of the same name replaces an earlier one.
+- `WithConfigPresets(presets)` on `NewConfigCommand` makes `config validate`
+  and `config show` use the configuration a preset builds, with the same
+  `--preset` and shorthand flags and the file's `preset` list. `preset` is not an unknown key
+  to the strict file check on a command that takes presets.
+
+`config show` prints the configuration a service would run with, and where each
+value comes from, in the order of precedence above (a flag given to the service
+itself is not known to it):
+
+```console
+$ myapp config show --preset nonprod
+# Effective configuration. Flags given to the service itself are not shown.
+identity:
+    url: https://idp.lab.example # preset nonprod
+log:
+    level: debug # file
+```
+
+A value is `default`, `file`, `preset <name>` or `env <VARIABLE>` (with
+`WithConfigEnvPrefix`). A secret held in a `util.MaskedString` is masked.
+
+A preset file looks like this:
+
+```yaml
+summary: Lab environment.
+shorthand: nonprod      # optional: adds --nonprod
+conflicts: [prod]       # optional
+values:
+  identity:
+    url: https://idp.lab.example
+```
+
 ### Docker Support
 
 The library automatically detects Docker environments:
@@ -288,8 +366,8 @@ Configuration and persistence paths default to container volumes when running in
 See the `example/` directory for a complete working example demonstrating logging configuration and level testing.
 
 [`examples/config-command`](examples/config-command/README.md) shows a service with
-`config validate`, `config example` and `config schema` subcommands, from
-`cli.NewConfigCommand`. [Config keys for Dioad services](doc/config-keys.md)
+`config validate`, `config example`, `config schema` and `config show`
+subcommands, from `cli.NewConfigCommand`. [Config keys for Dioad services](doc/config-keys.md)
 records the key vocabulary the services share and how keys, flags and
 environment variables relate.
 

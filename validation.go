@@ -3,8 +3,11 @@ package cli
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 
 	"github.com/dioad/config/configcheck"
@@ -25,6 +28,7 @@ type runOptions struct {
 	// file's own type.
 	checkFile func(settings map[string]any) error
 	validate  bool
+	presets   *PresetSet
 }
 
 type runOptionsContextKey struct{}
@@ -96,21 +100,36 @@ func WithConfigValidation() CommandOpt {
 // WithStrictConfigFile, keys with a null or empty-map value are not
 // reported.
 func DecodeConfigFile(path string, out any) error {
-	return decodeConfigFile(path, out, "")
+	return decodeConfigFile(path, out, validateConfigFileOptions{})
 }
 
-// decodeConfigFile is DecodeConfigFile with, when envPrefix is not empty, the
-// environment variable overrides InitConfig applies for that app name. Only
-// the file's keys are overridden, so only they are subject to the unknown-key
-// check.
-func decodeConfigFile(path string, out any, envPrefix string) error {
+// decodeConfigFile is DecodeConfigFile with, when options name an app, the
+// environment variable overrides InitConfig applies for that app name, and
+// when they carry presets, the presets they choose. Only the file's keys are
+// overridden by the environment, so only they are subject to the unknown-key
+// check; a preset's keys are checked too, as the config they build is.
+func decodeConfigFile(path string, out any, options validateConfigFileOptions) error {
 	v := viper.New()
-	if envPrefix != "" {
-		configureEnv(v, envPrefix)
+	if options.envPrefix != "" {
+		configureEnv(v, options.envPrefix)
 	}
 	v.SetConfigFile(path)
 	if err := v.ReadInConfig(); err != nil {
 		return fmt.Errorf("reading config file: %w", err)
+	}
+	if options.presets != nil {
+		names := options.presetNames
+		if len(names) == 0 {
+			names = presetNames(v, pflag.NewFlagSet("", pflag.ContinueOnError))
+		}
+		names = append(slices.Clone(names), options.presetExtra...)
+		if _, err := options.presets.apply(context.Background(), v, names); err != nil {
+			return err
+		}
+		settings := v.AllSettings()
+		delete(settings, PresetKey)
+
+		return configcheck.Decode(settings, out)
 	}
 	return configcheck.Decode(v.AllSettings(), out)
 }
@@ -126,6 +145,22 @@ func checkConfigFile(orgName, appName string, cmd *cobra.Command, check func(map
 		return "", nil //nolint:nilerr // InitConfig reads the same file and reports the error.
 	}
 	return v.ConfigFileUsed(), check(v.AllSettings())
+}
+
+// ignoringPreset returns the strict file check, without the file's preset
+// list when the command takes presets: that key is not a setting of the
+// file's type.
+func ignoringPreset(opts runOptions) func(map[string]any) error {
+	if opts.presets == nil {
+		return opts.checkFile
+	}
+
+	return func(settings map[string]any) error {
+		settings = maps.Clone(settings)
+		delete(settings, PresetKey)
+
+		return opts.checkFile(settings)
+	}
 }
 
 // invalidConfigError reports err, which lists one finding per line, as an

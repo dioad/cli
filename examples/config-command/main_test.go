@@ -41,6 +41,16 @@ func TestExample_ConfigExampleShowsDefaults(t *testing.T) {
 	assert.Contains(t, out, "listen-address: 127.0.0.1:4444")
 }
 
+func TestExample_ConfigShowSaysWhereValuesComeFrom(t *testing.T) {
+	t.Setenv("GREETER_REPEAT", "2")
+
+	out, err := execute(t, "config", "show")
+
+	require.NoError(t, err)
+	assert.Contains(t, out, "greeting: hello # default")
+	assert.Contains(t, out, "repeat: 2 # env GREETER_REPEAT")
+}
+
 func TestExample_FlagNamesFollowTheConfigKeys(t *testing.T) {
 	root := newRootCommand()
 	runCmd, _, err := root.Find([]string{"run"})

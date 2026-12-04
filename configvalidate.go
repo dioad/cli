@@ -41,7 +41,23 @@ func (e *FileError) Unwrap() error {
 type ValidateConfigFileOpt func(*validateConfigFileOptions)
 
 type validateConfigFileOptions struct {
-	envPrefix string
+	envPrefix   string
+	presets     *PresetSet
+	presetNames []string
+	presetExtra []string
+}
+
+// WithConfigFilePresets makes ValidateConfigFile check the configuration the
+// service would build with the named presets applied to the file, as InitConfig
+// does. names are those asked for explicitly; with none, the file's own preset
+// list is used. extra are applied after them either way, as the shorthand flags
+// are.
+func WithConfigFilePresets(set *PresetSet, names []string, extra ...string) ValidateConfigFileOpt {
+	return func(o *validateConfigFileOptions) {
+		o.presets = set
+		o.presetNames = names
+		o.presetExtra = extra
+	}
 }
 
 // WithEnvOverrides makes ValidateConfigFile apply the environment variables
@@ -82,7 +98,7 @@ func ValidateConfigFile(w io.Writer, path string, cfg Validator, opts ...Validat
 		opt(&options)
 	}
 
-	err := decodeConfigFile(path, cfg, options.envPrefix)
+	err := decodeConfigFile(path, cfg, options)
 	var decodeFindings *configcheck.Error
 	if err != nil && !errors.As(err, &decodeFindings) {
 		return err

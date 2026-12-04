@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/dioad/cli"
+	"github.com/dioad/util"
 )
 
 type tlsBlock struct {
@@ -269,4 +270,56 @@ func ExampleNewConfigCommand() {
 	//   listen-adress: unknown key
 	//   workers must be at least 1
 	// Error: svc.yaml: 2 configuration problem(s) found (environment overrides not applied)
+}
+
+type showConfig struct {
+	Listen   string            `desc:"address to listen on" mapstructure:"listen"`
+	Workers  int               `desc:"number of workers" mapstructure:"workers"`
+	Drain    time.Duration     `desc:"drain delay" mapstructure:"drain-delay"`
+	Token    util.MaskedString `desc:"api token" mapstructure:"token"`
+	TLS      *tlsBlock         `desc:"tls" mapstructure:"tls"`
+	Identity tlsBlock          `mapstructure:"identity"`
+}
+
+func (c *showConfig) Validate() error { return nil }
+
+func newShowConfig() cli.Validator {
+	return &showConfig{Listen: ":8080", Workers: 4, Drain: 5 * time.Second}
+}
+
+func TestConfigShow_SaysWhereEachValueComesFrom(t *testing.T) {
+	set, err := cli.NewPresetSet(cli.Preset{Name: "lab", Values: map[string]any{"workers": 9, "identity": map[string]any{"cert-file": "lab.pem"}, "listen": ":lab"}})
+	require.NoError(t, err)
+	path := writeConfig(t, "listen: ':file'\ntoken: hunter2\n")
+	t.Setenv("SHOWTEST_WORKERS", "12")
+
+	out, err := runConfigCommandFor(t, newShowConfig,
+		[]cli.ConfigCommandOpt{cli.WithConfigEnvPrefix("showtest"), cli.WithConfigPresets(set)},
+		"show", "--config", path, "--preset", "lab")
+
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "listen: :file # file")
+	assert.Contains(t, out, "workers: 12 # env SHOWTEST_WORKERS")
+	assert.Contains(t, out, "cert-file: lab.pem # preset lab")
+	assert.Contains(t, out, "drain-delay: 5s # default")
+	assert.Contains(t, out, "tls: null # default (not set)")
+	assert.NotContains(t, out, "hunter2", "a secret is masked")
+	assert.Contains(t, out, "token:")
+}
+
+func TestConfigShow_IgnoreEnvLeavesTheEnvironmentOut(t *testing.T) {
+	t.Setenv("SHOWTEST_WORKERS", "12")
+
+	out, err := runConfigCommandFor(t, newShowConfig,
+		[]cli.ConfigCommandOpt{cli.WithConfigEnvPrefix("showtest")},
+		"show", "--ignore-env")
+
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "workers: 4 # default")
+}
+
+func TestConfigShow_RejectsAnUnreadableFile(t *testing.T) {
+	_, err := runConfigCommandFor(t, newShowConfig, nil, "show", "--config", t.TempDir()+"/absent.yaml")
+
+	require.ErrorContains(t, err, "reading config file")
 }
