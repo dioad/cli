@@ -69,7 +69,10 @@ accepted as hidden, deprecated aliases.
 - To get the same findings as errors, for a test or for a command that loads a
   config itself, call `cli.CheckConfigFile`. `cli.WithoutReferenceChecks()`
   checks the file without what it refers to.
-- Guard the help text in a test: `require.Empty(t, cli.UndocumentedFlags(root))`.
+- Guard the help text in a test: `require.Empty(t, cli.CheckFlagUsage(root))`.
+  It reports a flag with no usage text, and one whose usage text gives a default
+  that `--help` already prints. `cli.WithExemptFlagPrefixes` leaves out flags
+  from a config type you cannot yet describe.
 
 ## Renaming a key
 
