@@ -11,7 +11,8 @@ import (
 
 // ReferenceChecker is implemented by a config that refers to other things it
 // can only be fully checked against, such as plugin manifests or files it
-// names. ValidateConfigFile calls CheckReferences after Validate.
+// names. ValidateConfigFile and CheckConfigFile call CheckReferences after
+// Validate.
 type ReferenceChecker interface {
 	// CheckReferences adds problems with the config itself that need its
 	// references to find, such as an entry whose type nothing provides, to
@@ -37,7 +38,8 @@ func (e *FileError) Unwrap() error {
 	return e.Err
 }
 
-// ValidateConfigFileOpt is a functional option for ValidateConfigFile.
+// ValidateConfigFileOpt is a functional option for ValidateConfigFile and
+// CheckConfigFile.
 type ValidateConfigFileOpt func(*validateConfigFileOptions)
 
 type validateConfigFileOptions struct {
@@ -45,6 +47,8 @@ type validateConfigFileOptions struct {
 	presets     *PresetSet
 	presetNames []string
 	presetExtra []string
+
+	skipReferences bool
 }
 
 // WithConfigFilePresets makes ValidateConfigFile check the configuration the
@@ -65,11 +69,17 @@ func WithConfigFilePresets(set *PresetSet, names []string, extra ...string) Vali
 // the result is for the configuration the service would start with here and
 // not for the file alone.
 //
-// As in InitConfig, a variable overrides only a setting the file lists, and an
-// empty variable overrides nothing. A variable that matches no setting is not
-// a problem: the environment is shared with everything else on the machine.
+// As in InitConfig, a variable sets a setting whether or not the file lists it,
+// except a map or a list of blocks, and an empty variable overrides nothing. A
+// variable that matches no setting is not a problem: the environment is shared with everything else on the machine.
 func WithEnvOverrides(appName string) ValidateConfigFileOpt {
 	return func(o *validateConfigFileOptions) { o.envPrefix = appName }
+}
+
+// WithoutReferenceChecks checks the config file by itself: CheckReferences is
+// not called, so the files and other things it refers to are not loaded.
+func WithoutReferenceChecks() ValidateConfigFileOpt {
+	return func(o *validateConfigFileOptions) { o.skipReferences = true }
 }
 
 // mode says whether the environment was applied, for the result line.
@@ -93,24 +103,11 @@ func (o validateConfigFileOptions) mode() string {
 // Only the file is checked unless WithEnvOverrides is given. The result line
 // and the returned error say which.
 func ValidateConfigFile(w io.Writer, path string, cfg Validator, opts ...ValidateConfigFileOpt) error {
-	var options validateConfigFileOptions
-	for _, opt := range opts {
-		opt(&options)
-	}
+	options := newValidateConfigFileOptions(opts)
 
-	err := decodeConfigFile(path, cfg, options)
-	var decodeFindings *configcheck.Error
-	if err != nil && !errors.As(err, &decodeFindings) {
+	findings, referenceErr, err := checkConfig(path, cfg, options)
+	if err != nil {
 		return err
-	}
-
-	findings := configcheck.NewCollector()
-	findings.Add(err)
-	findings.Add(cfg.Validate())
-
-	var referenceErr error
-	if rc, ok := cfg.(ReferenceChecker); ok {
-		referenceErr = rc.CheckReferences(findings)
 	}
 
 	report := newValidationReport(path, findings.Findings(), referenceErr)
@@ -125,6 +122,69 @@ func ValidateConfigFile(w io.Writer, path string, cfg Validator, opts ...Validat
 	}
 
 	return fmt.Errorf("%s: %d configuration problem(s) found (%s)", path, report.problems, options.mode())
+}
+
+// CheckConfigFile checks the config file at path as ValidateConfigFile does,
+// and returns the problems as errors in place of writing a report: the file is
+// decoded strictly into cfg, cfg's Validate method is called and, if cfg is a
+// ReferenceChecker, its CheckReferences method. It returns nil if there is no
+// problem.
+//
+// Every problem is returned together, joined with errors.Join: first those of
+// the config itself, as one *configcheck.Error, then a *FileError for each
+// problem in a file the config refers to. Either part may be absent. An error
+// that is neither means the config could not be checked, for example because
+// the file could not be read.
+//
+// Because a *FileError may itself wrap a *configcheck.Error, errors.As finds
+// that one when the config itself has no problem. To tell them apart, range
+// over the joined errors (Unwrap() []error) and test each one's type.
+func CheckConfigFile(path string, cfg Validator, opts ...ValidateConfigFileOpt) error {
+	findings, referenceErr, err := checkConfig(path, cfg, newValidateConfigFileOptions(opts))
+	if err != nil {
+		return err
+	}
+
+	var fileErrs []error
+	for _, leaf := range errorLeaves(referenceErr) {
+		if fileErr, ok := errors.AsType[*FileError](leaf); ok {
+			fileErrs = append(fileErrs, fileErr)
+
+			continue
+		}
+		findings.Add(leaf)
+	}
+
+	return errors.Join(append([]error{findings.Err()}, fileErrs...)...)
+}
+
+func newValidateConfigFileOptions(opts []ValidateConfigFileOpt) validateConfigFileOptions {
+	var options validateConfigFileOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
+
+	return options
+}
+
+// checkConfig is the check ValidateConfigFile and CheckConfigFile share. It
+// returns the findings of the decode and of Validate and CheckReferences, and
+// the error CheckReferences returned. err means the file could not be checked.
+func checkConfig(path string, cfg Validator, options validateConfigFileOptions) (findings *configcheck.Collector, referenceErr, err error) {
+	err = decodeConfigFile(path, cfg, options)
+	if _, isFindings := errors.AsType[*configcheck.Error](err); err != nil && !isFindings {
+		return nil, nil, err
+	}
+
+	findings = configcheck.NewCollector()
+	findings.Add(err)
+	findings.Add(cfg.Validate())
+
+	if rc, ok := cfg.(ReferenceChecker); ok && !options.skipReferences {
+		referenceErr = rc.CheckReferences(findings)
+	}
+
+	return findings, referenceErr, nil
 }
 
 type validationReport struct {

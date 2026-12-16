@@ -43,6 +43,11 @@ same value. A struct squashed into its parent (`mapstructure:",squash"`) adds
 no prefix. To choose a flag's name yourself, give the field a `flag:"name"`
 tag; its children are then prefixed with it.
 
+A variable sets its setting whether or not the config file lists the key,
+including a setting with no flag, such as a secret, and one inside an optional
+block. An empty variable sets nothing. A map, or a list of blocks, cannot be
+given by a variable.
+
 Flags generated under older names, such as `--logging-level`, are still
 accepted as hidden, deprecated aliases.
 
@@ -61,7 +66,13 @@ accepted as hidden, deprecated aliases.
 - If the config refers to files it can only be fully checked against, implement
   `cli.ReferenceChecker`; `config validate` then reports each file's problems
   under that file's path.
-- Guard the help text in a test: `require.Empty(t, cli.UndocumentedFlags(root))`.
+- To get the same findings as errors, for a test or for a command that loads a
+  config itself, call `cli.CheckConfigFile`. `cli.WithoutReferenceChecks()`
+  checks the file without what it refers to.
+- Guard the help text in a test: `require.Empty(t, cli.CheckFlagUsage(root))`.
+  It reports a flag with no usage text, and one whose usage text gives a default
+  that `--help` already prints. `cli.WithExemptFlagPrefixes` leaves out flags
+  from a config type you cannot yet describe.
 
 ## Renaming a key
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/spf13/cobra"
@@ -105,13 +106,16 @@ func DecodeConfigFile(path string, out any) error {
 
 // decodeConfigFile is DecodeConfigFile with, when options name an app, the
 // environment variable overrides InitConfig applies for that app name, and
-// when they carry presets, the presets they choose. Only the file's keys are
-// overridden by the environment, so only they are subject to the unknown-key
-// check; a preset's keys are checked too, as the config they build is.
+// when they carry presets, the presets they choose. The environment sets only
+// keys of out's type, so it cannot fail the unknown-key check; a preset's keys
+// are checked, as the config they build is.
 func decodeConfigFile(path string, out any, options validateConfigFileOptions) error {
 	v := viper.New()
 	if options.envPrefix != "" {
 		configureEnv(v, options.envPrefix)
+		if _, err := bindEnvKeys(v, reflect.TypeOf(out)); err != nil {
+			return err
+		}
 	}
 	v.SetConfigFile(path)
 	if err := v.ReadInConfig(); err != nil {

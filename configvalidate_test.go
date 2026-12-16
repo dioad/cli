@@ -3,6 +3,8 @@ package cli_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -213,4 +215,98 @@ func TestValidateConfigFile_AcceptsAConfigWhoseReferencesAreGood(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, path+" is valid (environment overrides not applied)\n", out.String())
+}
+
+// joinedProblems returns the errors CheckConfigFile joined together.
+func joinedProblems(t *testing.T, err error) []error {
+	t.Helper()
+	joined, ok := err.(interface{ Unwrap() []error }) //nolint:errorlint // reads the errors the function joined, not the chain
+	require.True(t, ok, "want joined errors, got %T: %v", err, err)
+
+	return joined.Unwrap()
+}
+
+func TestCheckConfigFile_ReturnsTheConfigsFindingsThenEachFilesProblems(t *testing.T) {
+	t.Parallel()
+	path := writeConfig(t, "workers: 0\nworkerz: 1\n")
+	web := &cli.FileError{Path: "discovery/web.yaml", Err: errors.New("is not YAML")}
+	db := &cli.FileError{Path: "discovery/db.yaml", Err: errors.New("is empty")}
+	cfg := &referringConfig{referenceErr: errors.Join(web, errors.New("reading manifests: denied"), db)}
+
+	problems := joinedProblems(t, cli.CheckConfigFile(path, cfg))
+
+	require.Len(t, problems, 3)
+	own, ok := problems[0].(*configcheck.Error) //nolint:errorlint // the type of this joined error is the point
+	require.True(t, ok, "got %T", problems[0])
+	assert.Equal(t, []configcheck.Finding{
+		{Path: "workerz", Message: configcheck.UnknownKeyMessage},
+		{Message: "workers must be at least 1"},
+		{Path: "discovery-files", Message: "no file provides a tunnel type"},
+		{Message: "reading manifests: denied"},
+	}, own.Findings)
+	assert.Equal(t, []error{web, db}, problems[1:])
+}
+
+func TestCheckConfigFile_ReturnsOnlyAFilesProblemsWhenTheConfigHasNone(t *testing.T) {
+	t.Parallel()
+	path := writeConfig(t, "workers: 1\ndiscovery-files: [web.yaml]\n")
+	web := &cli.FileError{Path: "web.yaml", Err: errors.New("is not YAML")}
+
+	err := cli.CheckConfigFile(path, &referringConfig{referenceErr: web})
+
+	assert.Equal(t, []error{web}, joinedProblems(t, err))
+}
+
+func TestCheckConfigFile_AcceptsAGoodFile(t *testing.T) {
+	t.Parallel()
+	path := writeConfig(t, "workers: 1\ndiscovery-files: [web.yaml]\n")
+
+	require.NoError(t, cli.CheckConfigFile(path, &referringConfig{}))
+}
+
+func TestCheckConfigFile_WithoutReferenceChecksLeavesReferencesAlone(t *testing.T) {
+	t.Parallel()
+	path := writeConfig(t, "workers: 1\n")
+	cfg := &referringConfig{referenceErr: errors.New("must not be returned")}
+
+	require.NoError(t, cli.CheckConfigFile(path, cfg, cli.WithoutReferenceChecks()))
+}
+
+func TestCheckConfigFile_AFileThatCannotBeReadIsNotAFinding(t *testing.T) {
+	t.Parallel()
+
+	err := cli.CheckConfigFile(t.TempDir()+"/missing.yaml", &referringConfig{})
+
+	require.ErrorContains(t, err, "reading config file")
+	_, isFindings := errors.AsType[*configcheck.Error](err)
+	assert.False(t, isFindings)
+}
+
+func TestCheckConfigFile_AppliesEnvironmentOverrides(t *testing.T) {
+	t.Setenv(secretEnvVar, "from-env")
+	path := writeConfig(t, secretMissing)
+
+	require.NoError(t, cli.CheckConfigFile(path, &secretConfig{}, cli.WithEnvOverrides(secretApp)))
+}
+
+func ExampleCheckConfigFile() {
+	file, err := os.CreateTemp("", "svc-*.yaml")
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = os.Remove(file.Name()) }()
+	if _, err := file.WriteString("workers: 0\n"); err != nil {
+		panic(err)
+	}
+
+	err = cli.CheckConfigFile(file.Name(), &referringConfig{})
+
+	if findings, ok := errors.AsType[*configcheck.Error](err); ok {
+		for _, f := range findings.Findings {
+			fmt.Printf("%q: %s\n", f.Path, f.Message)
+		}
+	}
+	// Output:
+	// "": workers must be at least 1
+	// "discovery-files": no file provides a tunnel type
 }

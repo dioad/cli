@@ -149,6 +149,11 @@ func WithoutWatchConfig() InitConfigOption {
 // - Flag binding from the Cobra command
 // - Environment variable overrides
 // - Automatic logging configuration (disable with WithoutLogging)
+//
+// The environment variable <APPNAME>_<KEY>, with "." and "-" in the key written
+// as "_", sets any setting of cfg, including one no flag or config file
+// mentions and one inside an optional (pointer) block. An empty variable sets
+// nothing. A map, or a list of blocks, cannot be given by a variable.
 func InitConfig(orgName, appName string, cmd *cobra.Command, cfg any, opts ...InitConfigOption) (*CommonConfig, error) {
 	options := defaultInitConfigOptions()
 	for _, o := range opts {
@@ -167,6 +172,14 @@ func InitConfig(orgName, appName string, cmd *cobra.Command, cfg any, opts ...In
 	err = bindFlags(v, cmd.Flags())
 	if err != nil {
 		return nil, err
+	}
+
+	// Register every setting's key, so its variable is read whether or not
+	// the config file or a flag mentions it.
+	for _, target := range []any{&CommonConfig{}, cfg} {
+		if _, err = bindEnvKeys(v, reflect.TypeOf(target)); err != nil {
+			return nil, err
+		}
 	}
 
 	configureConfigFile(v, orgName, appName, cmd)
@@ -209,9 +222,10 @@ func InitConfig(orgName, appName string, cmd *cobra.Command, cfg any, opts ...In
 var envKeyReplacer = strings.NewReplacer("-", "_", ".", "_")
 
 // configureEnv makes v take the value of a key it knows from the environment
-// variable envVarName gives for it, when that is set and not empty. InitConfig
-// and "config validate" both set their viper up here, so they agree on which
-// variable overrides which setting.
+// variable envVarName gives for it, when that is set and not empty; bindEnvKeys
+// makes it know a config type's keys. InitConfig, "config validate" and
+// "config show" all use both, so they agree on which variable overrides which
+// setting.
 func configureEnv(v *viper.Viper, appName string) {
 	v.SetEnvPrefix(appName)
 	v.SetEnvKeyReplacer(envKeyReplacer)
