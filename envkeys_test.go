@@ -101,6 +101,17 @@ func TestConfigShow_AgreesWithInitConfigOnAKeyTheFileDoesNotList(t *testing.T) {
 	assert.Contains(t, out, "labels: {} # default")
 }
 
+func TestConfigShow_ShowsASecretAsOneMaskedValue(t *testing.T) {
+	t.Parallel()
+	path := writeConfig(t, "hop:\n  previous-secret: hunter2\n")
+
+	out, err := runConfigCommandFor(t, newUnflaggedConfig, nil, "show", "--config", path)
+
+	require.NoError(t, err, out)
+	assert.Regexp(t, `previous-secret: .*\*.* # file`, out)
+	assert.NotContains(t, out, "hunter2")
+}
+
 func TestConfigValidate_AppliesAVariableForAKeyTheFileDoesNotList(t *testing.T) {
 	t.Setenv(secretEnvVar, "from-env")
 	path := writeConfig(t, "{}\n")
