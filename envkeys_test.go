@@ -112,6 +112,40 @@ func TestConfigShow_ShowsASecretAsOneMaskedValue(t *testing.T) {
 	assert.NotContains(t, out, "hunter2")
 }
 
+type secretDefaultConfig struct {
+	Token util.MaskedString `mapstructure:"token"`
+}
+
+func (c *secretDefaultConfig) Validate() error { return nil }
+
+func newSecretDefaultConfig() cli.Validator {
+	return &secretDefaultConfig{Token: *util.NewMaskedString("hunter2")}
+}
+
+func TestConfigCommand_TreatsASecretAsOneString(t *testing.T) {
+	t.Parallel()
+
+	t.Run("schema", func(t *testing.T) {
+		t.Parallel()
+		out, err := runConfigCommandFor(t, newSecretDefaultConfig, nil, "schema")
+
+		require.NoError(t, err, out)
+		assert.Contains(t, out, `"token": {
+      "type": "string"
+    }`)
+	})
+
+	t.Run("example", func(t *testing.T) {
+		t.Parallel()
+		out, err := runConfigCommandFor(t, newSecretDefaultConfig, nil, "example")
+
+		require.NoError(t, err, out)
+		assert.Regexp(t, `^token: .*\*`, out)
+		assert.NotContains(t, out, "hunter2")
+		assert.NotContains(t, out, "config:")
+	})
+}
+
 func TestConfigValidate_AppliesAVariableForAKeyTheFileDoesNotList(t *testing.T) {
 	t.Setenv(secretEnvVar, "from-env")
 	path := writeConfig(t, "{}\n")

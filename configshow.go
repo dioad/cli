@@ -195,8 +195,7 @@ func (s *showSources) valueNode(v reflect.Value, key string) *yaml.Node {
 	if v.Kind() == reflect.Pointer && v.IsNil() {
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null", LineComment: sourceDefault + " (not set)"}
 	}
-	isSecret := indirect(v).Type() == maskedStringType
-	if inner, ok := structValue(v); ok && !isSecret && !isStringerStruct(inner) {
+	if inner, ok := structValue(v); ok && !isStringerStruct(inner) {
 		return s.structNode(inner, key+".")
 	}
 
@@ -204,8 +203,6 @@ func (s *showSources) valueNode(v reflect.Value, key string) *yaml.Node {
 	node := &yaml.Node{}
 	var value any
 	switch {
-	case isSecret:
-		value = maskedText(v)
 	case isStringerStruct(v):
 		value = v.Interface().(fmt.Stringer).String()
 	case v.Type() != durationType && v.Type().Implements(textMarshaler):
@@ -223,15 +220,6 @@ func (s *showSources) valueNode(v reflect.Value, key string) *yaml.Node {
 	node.LineComment = s.source(key)
 
 	return node
-}
-
-// maskedText returns the masked form of v, a util.MaskedString. It goes through
-// a pointer, which has the String method whichever receiver declares it.
-func maskedText(v reflect.Value) string {
-	secret := reflect.New(v.Type())
-	secret.Elem().Set(v)
-
-	return fmt.Sprint(secret.Interface().(fmt.Stringer))
 }
 
 var textMarshaler = reflect.TypeFor[encoding.TextMarshaler]()

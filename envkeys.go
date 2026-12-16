@@ -6,8 +6,6 @@ import (
 	"reflect"
 
 	"github.com/spf13/viper"
-
-	"github.com/dioad/util"
 )
 
 // bindEnvKeys tells v about every setting the config type t has, so the
@@ -77,12 +75,8 @@ func envKeys(t reflect.Type, prefix string, seen map[reflect.Type]bool) []string
 	return keys
 }
 
-var maskedStringType = reflect.TypeFor[util.MaskedString]()
-
 // isEnvLeaf reports whether struct type t is written as a single string: it
-// unmarshals itself from text, or configcheck.DecodeHook builds it from one. A
-// secret is named here because not every version of util.MaskedString
-// unmarshals itself.
+// unmarshals itself from text, or configcheck.DecodeHook builds it from one.
 func isEnvLeaf(t reflect.Type) bool {
-	return isScalarStruct(t) || t == maskedStringType || t == reflect.TypeFor[net.IPNet]()
+	return isScalarStruct(t) || t == reflect.TypeFor[net.IPNet]()
 }
