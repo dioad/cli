@@ -201,10 +201,10 @@ reported as it is in the file.`, kind)
 
 	return fmt.Sprintf(`Environment variables override the file's settings as they do when the %[1]s
 starts, so the result is for this environment: %[2]s overrides
-section.some-key. Only a setting the file lists is overridden, so a setting
-the environment supplies must be in the file, with an empty value. A variable
-that matches no setting is not a problem. Use --%[3]s to check the file by
-itself. The result says which was checked.`, kind, envVarName(c.envPrefix, "section.some-key"), ignoreEnvFlag)
+section.some-key, whether or not the file lists it. A map or a list of blocks
+cannot be given by a variable, and a variable that matches no setting is not a
+problem. Use --%[3]s to check the file by itself. The result says which was
+checked.`, kind, envVarName(c.envPrefix, "section.some-key"), ignoreEnvFlag)
 }
 
 func (c *configCommand) exampleCommand(kind string) *cobra.Command {

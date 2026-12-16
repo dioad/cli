@@ -91,15 +91,16 @@ func showConfig(w io.Writer, path string, cfg any, options validateConfigFileOpt
 		return fmt.Errorf("cli: config show needs a pointer to a struct, got %T", cfg)
 	}
 
+	// The defaults stay in cfg, which is decoded over, as InitConfig does:
+	// viper is told only the keys, so the environment can set them.
 	v := viper.New()
+	var envKeys []string
 	if options.envPrefix != "" {
 		configureEnv(v, options.envPrefix)
-	}
-
-	defaults := map[string]any{}
-	collectDefaults(root, "", defaults)
-	for key, value := range defaults {
-		v.SetDefault(key, value)
+		var err error
+		if envKeys, err = bindEnvKeys(v, reflect.TypeOf(cfg)); err != nil {
+			return err
+		}
 	}
 
 	var fileKeys []string
@@ -116,7 +117,7 @@ func showConfig(w io.Writer, path string, cfg any, options validateConfigFileOpt
 		fileKeys = fileOnly.AllKeys()
 	}
 
-	s := &showSources{envPrefix: options.envPrefix, fileKeys: fileKeys, presetOf: map[string]string{}}
+	s := &showSources{envPrefix: options.envPrefix, envKeys: envKeys, fileKeys: fileKeys, presetOf: map[string]string{}}
 	if options.presets != nil {
 		names := options.presetNames
 		if len(names) == 0 {
@@ -149,23 +150,6 @@ func showConfig(w io.Writer, path string, cfg any, options validateConfigFileOpt
 	return err
 }
 
-// collectDefaults records, under their dotted keys, the leaf values v holds,
-// so viper knows every key the config has and can apply an environment
-// variable to it. A nil pointer block has no defaults.
-func collectDefaults(v reflect.Value, prefix string, out map[string]any) {
-	for _, f := range configFields(v) {
-		key := prefix + f.key
-		if f.value.Kind() == reflect.Pointer && f.value.IsNil() {
-			continue
-		}
-		if inner, ok := structValue(f.value); ok && !isStringerStruct(inner) {
-			collectDefaults(inner, key+".", out)
-			continue
-		}
-		out[key] = scalarOrCollection(indirect(f.value))
-	}
-}
-
 func indirect(v reflect.Value) reflect.Value {
 	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
 		if v.IsNil() {
@@ -191,6 +175,7 @@ func isStringerStruct(v reflect.Value) bool {
 // showSources says where each key of a resolved config came from.
 type showSources struct {
 	envPrefix string
+	envKeys   []string
 	fileKeys  []string
 	presetOf  map[string]string
 }
@@ -242,20 +227,24 @@ var textMarshaler = reflect.TypeFor[encoding.TextMarshaler]()
 // explicit reports whether key was set by the environment or the file, which
 // is what a preset's Compute function may ask.
 func (s *showSources) explicit(key string) bool {
-	if s.envPrefix != "" && os.Getenv(envVarName(s.envPrefix, key)) != "" {
-		return true
+	return s.fromEnv(key) || hasKey(s.fileKeys, key)
+}
+
+// fromEnv reports whether key's environment variable gives it its value. It
+// does for a key of the config type, and for one the file lists, as viper
+// overrides any key it knows.
+func (s *showSources) fromEnv(key string) bool {
+	if s.envPrefix == "" || os.Getenv(envVarName(s.envPrefix, key)) == "" {
+		return false
 	}
 
-	return hasKey(s.fileKeys, key)
+	return slices.Contains(s.envKeys, key) || hasKey(s.fileKeys, key)
 }
 
 // source names where the value of key came from, in the order of precedence.
 func (s *showSources) source(key string) string {
-	if s.envPrefix != "" {
-		name := envVarName(s.envPrefix, key)
-		if os.Getenv(name) != "" {
-			return sourceEnv + " " + name
-		}
+	if s.fromEnv(key) {
+		return sourceEnv + " " + envVarName(s.envPrefix, key)
 	}
 	if hasKey(s.fileKeys, key) {
 		return sourceFile

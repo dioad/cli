@@ -65,9 +65,9 @@ func WithConfigFilePresets(set *PresetSet, names []string, extra ...string) Vali
 // the result is for the configuration the service would start with here and
 // not for the file alone.
 //
-// As in InitConfig, a variable overrides only a setting the file lists, and an
-// empty variable overrides nothing. A variable that matches no setting is not
-// a problem: the environment is shared with everything else on the machine.
+// As in InitConfig, a variable sets a setting whether or not the file lists it,
+// except a map or a list of blocks, and an empty variable overrides nothing. A
+// variable that matches no setting is not a problem: the environment is shared with everything else on the machine.
 func WithEnvOverrides(appName string) ValidateConfigFileOpt {
 	return func(o *validateConfigFileOptions) { o.envPrefix = appName }
 }

@@ -43,6 +43,11 @@ same value. A struct squashed into its parent (`mapstructure:",squash"`) adds
 no prefix. To choose a flag's name yourself, give the field a `flag:"name"`
 tag; its children are then prefixed with it.
 
+A variable sets its setting whether or not the config file lists the key,
+including a setting with no flag, such as a secret, and one inside an optional
+block. An empty variable sets nothing. A map, or a list of blocks, cannot be
+given by a variable.
+
 Flags generated under older names, such as `--logging-level`, are still
 accepted as hidden, deprecated aliases.
 
