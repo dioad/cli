@@ -323,3 +323,82 @@ func TestConfigShow_RejectsAnUnreadableFile(t *testing.T) {
 
 	require.ErrorContains(t, err, "reading config file")
 }
+
+// deprecatedKeys mirrors oidc.ValidatorConfig's unexported embedded struct.
+type deprecatedKeys struct {
+	OldIssuer string `mapstructure:"old_issuer"`
+}
+
+type validatorBlock struct {
+	deprecatedKeys `mapstructure:",squash"`
+
+	Issuer string            `desc:"expected issuer" mapstructure:"issuer"`
+	Secret util.MaskedString `mapstructure:"secret"`
+}
+
+type validatorListConfig struct {
+	Validators []validatorBlock          `mapstructure:"validators"`
+	Pointers   []*validatorBlock         `mapstructure:"pointers"`
+	Named      map[string]validatorBlock `mapstructure:"named"`
+}
+
+func (c *validatorListConfig) Validate() error { return nil }
+
+func newValidatorListConfig() cli.Validator { return &validatorListConfig{} }
+
+func TestConfigShow_WalksCollectionsOfStructs(t *testing.T) {
+	t.Parallel()
+	path := writeConfig(t, `
+validators:
+  - issuer: https://one.example
+    secret: hunter2
+pointers:
+  - issuer: https://two.example
+  -
+named:
+  three:
+    issuer: https://three.example
+    secret: hunter3
+`)
+
+	out, err := runConfigCommandFor(t, newValidatorListConfig, nil, "show", "--config", path)
+
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "issuer: https://one.example # file")
+	assert.Contains(t, out, "issuer: https://two.example # file")
+	assert.Contains(t, out, "issuer: https://three.example # file")
+	assert.Contains(t, out, "old_issuer:")
+	assert.Regexp(t, `secret: .*\*.* # file`, out)
+	assert.NotContains(t, out, "hunter")
+}
+
+func TestConfigExample_WalksCollectionsOfStructs(t *testing.T) {
+	t.Parallel()
+
+	out, err := cli.ConfigExample(&validatorListConfig{
+		Validators: []validatorBlock{{Issuer: "https://one.example", Secret: *util.NewMaskedString("hunter2")}},
+		Named:      map[string]validatorBlock{"two": {Issuer: "https://two.example"}},
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "issuer: https://one.example")
+	assert.Contains(t, string(out), "issuer: https://two.example")
+	assert.Contains(t, string(out), "# expected issuer")
+	assert.NotContains(t, string(out), "hunter2")
+}
+
+func TestConfigShow_DoesNotPanicOnAValueItCannotEncode(t *testing.T) {
+	t.Parallel()
+	newConfig := func() cli.Validator { return &anyConfig{Extra: []any{validatorBlock{}}} }
+
+	out, err := runConfigCommandFor(t, newConfig, nil, "show")
+
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "extra: (cannot be shown) # default")
+}
+
+type anyConfig struct {
+	Extra any `mapstructure:"extra"`
+}
+
+func (c *anyConfig) Validate() error { return nil }

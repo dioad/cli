@@ -178,6 +178,9 @@ type showSources struct {
 	envKeys   []string
 	fileKeys  []string
 	presetOf  map[string]string
+	// listSource, inside a list, is where the list came from. The file's keys
+	// do not index lists, so an item's fields cannot be looked up.
+	listSource string
 }
 
 func (s *showSources) structNode(v reflect.Value, prefix string) *yaml.Node {
@@ -200,7 +203,17 @@ func (s *showSources) valueNode(v reflect.Value, key string) *yaml.Node {
 	}
 
 	v = indirect(v)
-	node := &yaml.Node{}
+	if holdsStructs(v) {
+		items := *s
+		if v.Kind() != reflect.Map {
+			items.listSource = s.source(key)
+		}
+
+		return collectionNode(v, func(item reflect.Value, suffix string) *yaml.Node {
+			return items.valueNode(item, key+suffix)
+		})
+	}
+
 	var value any
 	switch {
 	case isStringerStruct(v):
@@ -214,9 +227,7 @@ func (s *showSources) valueNode(v reflect.Value, key string) *yaml.Node {
 	if value == nil {
 		value = scalarOrCollection(v)
 	}
-	if err := node.Encode(value); err != nil {
-		node = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
-	}
+	node := encodeNode(value)
 	node.LineComment = s.source(key)
 
 	return node
@@ -243,6 +254,9 @@ func (s *showSources) fromEnv(key string) bool {
 
 // source names where the value of key came from, in the order of precedence.
 func (s *showSources) source(key string) string {
+	if s.listSource != "" {
+		return s.listSource
+	}
 	if s.fromEnv(key) {
 		return sourceEnv + " " + envVarName(s.envPrefix, key)
 	}

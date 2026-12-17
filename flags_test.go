@@ -6,8 +6,11 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/dioad/util"
 
 	"github.com/dioad/cli"
 )
@@ -193,4 +196,69 @@ func ExampleUndocumentedFlags() {
 
 	fmt.Println(cli.UndocumentedFlags(root))
 	// Output: [app --mystery]
+}
+
+type oauthBlock struct {
+	ClientSecret     util.MaskedString  `desc:"client secret" mapstructure:"client-secret"`
+	ClientSecretFile string             `desc:"file holding the client secret" mapstructure:"client-secret-file"`
+	RefreshSecret    *util.MaskedString `desc:"refresh secret" mapstructure:"refresh-secret"`
+}
+
+type secretFlagConfig struct {
+	Identity oauthBlock `mapstructure:"identity"`
+}
+
+func newSecretFlagConfig() *secretFlagConfig {
+	return &secretFlagConfig{Identity: oauthBlock{ClientSecret: *util.NewMaskedString("default-secret")}}
+}
+
+func newSecretFlagCmd(run func(context.Context, *secretFlagConfig) error) *cobra.Command {
+	return cli.NewCommand(&cobra.Command{Use: "testapp"}, run, newSecretFlagConfig())
+}
+
+func TestNewCommand_ASecretHasNoFlags(t *testing.T) {
+	t.Parallel()
+	cmd := newSecretFlagCmd(func(context.Context, *secretFlagConfig) error { return nil })
+
+	var names []string
+	cmd.Flags().VisitAll(func(f *pflag.Flag) { names = append(names, f.Name) })
+
+	for _, name := range names {
+		assert.NotContains(t, name, "secret-config", "masking settings are not flags")
+		assert.NotContains(t, []string{"identity-client-secret", "identity-refresh-secret"}, name, "a secret is not a flag")
+	}
+	assert.Contains(t, names, "identity-client-secret-file", "a sibling sharing the prefix keeps its flag")
+	assert.Empty(t, cli.CheckFlagUsage(cmd))
+}
+
+func TestInitConfig_ASecretWithoutAFlagKeepsItsDefaultAndReadsTheFile(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ file, want string }{
+		"default": {"{}\n", "default-secret"},
+		"file":    {"identity:\n  client-secret: from-file\n", "from-file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := newSecretFlagConfig()
+			cmd := newSecretFlagCmd(func(context.Context, *secretFlagConfig) error { return nil })
+			cmd.Flags().String("config", writeConfig(t, tc.file), "config file")
+
+			_, err := cli.InitConfig("dioad", "testapp", cmd, cfg, cli.WithoutLogging())
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, cfg.Identity.ClientSecret.UnmaskedString())
+		})
+	}
+}
+
+func TestInitConfig_ASecretWithoutAFlagReadsTheEnvironment(t *testing.T) {
+	t.Setenv("TESTAPP_IDENTITY_CLIENT_SECRET", "from-env")
+	cfg := newSecretFlagConfig()
+	cmd := newSecretFlagCmd(func(context.Context, *secretFlagConfig) error { return nil })
+
+	_, err := cli.InitConfig("dioad", "testapp", cmd, cfg, cli.WithoutLogging())
+
+	require.NoError(t, err)
+	assert.Equal(t, "from-env", cfg.Identity.ClientSecret.UnmaskedString())
 }

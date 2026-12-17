@@ -100,6 +100,11 @@ func NewCommand[T any](
 ) *cobra.Command
 ```
 
+Each field of the config gets a flag, named after its config key. A value
+written as one string but held in a struct, such as a `util.MaskedString`, has
+none unless its type is itself a flag value, so set a secret in the config file
+or the environment.
+
 **Example:**
 
 ```go
@@ -346,7 +351,8 @@ log:
 ```
 
 A value is `default`, `file`, `preset <name>` or `env <VARIABLE>` (with
-`WithConfigEnvPrefix`). A secret held in a `util.MaskedString` is masked.
+`WithConfigEnvPrefix`). A secret held in a `util.MaskedString` is masked, including one in a
+list or map of blocks. Each field of a list item reports the source of the list.
 
 A preset file looks like this:
 
