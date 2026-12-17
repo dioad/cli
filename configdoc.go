@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -126,9 +127,81 @@ func exampleValue(v reflect.Value) *yaml.Node {
 		v = v.Elem()
 	}
 
-	node := &yaml.Node{}
-	if err := node.Encode(scalarOrCollection(v)); err != nil {
-		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
+	if holdsStructs(v) {
+		return collectionNode(v, func(item reflect.Value, _ string) *yaml.Node { return exampleValue(item) })
+	}
+
+	return encodeNode(scalarOrCollection(v))
+}
+
+// holdsStructs reports whether v is a non-empty list or map of structs, however
+// deeply nested. Those are rendered item by item: handed whole to the YAML
+// encoder, their fields would skip what is done for a struct's, and an
+// unexported embedded struct would make it panic.
+func holdsStructs(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.Slice, reflect.Array, reflect.Map:
+	default:
+		return false
+	}
+	if v.Len() == 0 {
+		return false
+	}
+
+	seen := map[reflect.Type]bool{}
+	t := v.Type()
+	for !seen[t] {
+		seen[t] = true
+		switch t.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+			t = t.Elem()
+		default:
+			return t.Kind() == reflect.Struct && !isEnvLeaf(t)
+		}
+	}
+
+	return false
+}
+
+// collectionNode renders the list or map v, taking the node of each item from
+// item, which is given the suffix the item adds to v's key: "[0]" or ".name".
+func collectionNode(v reflect.Value, item func(reflect.Value, string) *yaml.Node) *yaml.Node {
+	if v.Kind() != reflect.Map {
+		node := &yaml.Node{Kind: yaml.SequenceNode}
+		for i := range v.Len() {
+			node.Content = append(node.Content, item(v.Index(i), fmt.Sprintf("[%d]", i)))
+		}
+
+		return node
+	}
+
+	node := &yaml.Node{Kind: yaml.MappingNode}
+	keys := v.MapKeys()
+	slices.SortFunc(keys, func(a, b reflect.Value) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+	for _, k := range keys {
+		name := fmt.Sprint(k)
+		keyNode := &yaml.Node{}
+		keyNode.SetString(name)
+		node.Content = append(node.Content, keyNode, item(v.MapIndex(k), "."+name))
+	}
+
+	return node
+}
+
+// encodeNode returns the YAML node for value. The encoder panics, rather than
+// returning an error, on some values, such as one held in an interface that has
+// an unexported embedded struct; those are shown as unshowable.
+func encodeNode(value any) (node *yaml.Node) {
+	unshowable := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "(cannot be shown)"}
+	defer func() {
+		if recover() != nil {
+			node = unshowable
+		}
+	}()
+
+	node = &yaml.Node{}
+	if err := node.Encode(value); err != nil {
+		return unshowable
 	}
 
 	return node

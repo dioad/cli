@@ -35,6 +35,10 @@ const (
 // the author chose it. A flag whose name changed is also registered under its
 // previous sflags name, hidden and deprecated, so existing command lines keep
 // working.
+//
+// A struct written as a single value, such as a util.MaskedString, gets no flags
+// for its fields, which are not keys of the config. It has a flag only if sflags
+// takes it as one value, so a secret comes from the file or the environment.
 func registerConfigFlags(dst *pflag.FlagSet, cfg any, opts ...sflags.OptFunc) error {
 	generated := pflag.NewFlagSet("generated", pflag.ContinueOnError)
 	if err := gpflag.ParseTo(cfg, generated, opts...); err != nil {
@@ -46,7 +50,7 @@ func registerConfigFlags(dst *pflag.FlagSet, cfg any, opts ...sflags.OptFunc) er
 
 	var err error
 	generated.VisitAll(func(f *pflag.Flag) {
-		if err != nil {
+		if err != nil || keys[f.Name].drop {
 			return
 		}
 		err = addFlag(dst, f, keys[f.Name])
@@ -59,6 +63,8 @@ func registerConfigFlags(dst *pflag.FlagSet, cfg any, opts ...sflags.OptFunc) er
 type configFlag struct {
 	key  string
 	name string
+	// drop marks a flag that must not be registered.
+	drop bool
 }
 
 // walkConfigFlags records, for each flag in generated that belongs to a field
@@ -107,6 +113,14 @@ func walkConfigFlags(t reflect.Type, flagPrefix string, keyPath []string, explic
 			continue
 		}
 
+		if !field.Anonymous && isLeafField(field.Type) {
+			for _, name := range nestedFlagNames(field, flagPrefix, opts) {
+				out[name] = configFlag{drop: true}
+			}
+
+			continue
+		}
+
 		nextPrefix := flagName + "-"
 		if field.Anonymous {
 			nextPrefix = flagPrefix
@@ -130,6 +144,34 @@ func sflagsName(field reflect.StructField, prefix string, opts []sflags.OptFunc)
 	}
 
 	return flags[0].Name, true
+}
+
+// isLeafField reports whether a field of type t is a struct, or a pointer to
+// one, that is written as a single value.
+func isLeafField(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	return t.Kind() == reflect.Struct && isEnvLeaf(t)
+}
+
+// nestedFlagNames returns the names of the flags sflags generates from inside
+// field. Matching them by name, not by prefix, spares a sibling such as
+// client-secret-file next to client-secret.
+func nestedFlagNames(field reflect.StructField, prefix string, opts []sflags.OptFunc) []string {
+	probe := reflect.StructOf([]reflect.StructField{{Name: field.Name, Type: field.Type, Tag: field.Tag}})
+	flags, err := sflags.ParseStruct(reflect.New(probe).Interface(), append(slices.Clone(opts), sflags.Prefix(prefix))...)
+	if err != nil {
+		return nil
+	}
+
+	names := make([]string, 0, len(flags))
+	for _, f := range flags {
+		names = append(names, f.Name)
+	}
+
+	return names
 }
 
 // mapstructureName returns field's mapstructure key and whether it is squashed.
