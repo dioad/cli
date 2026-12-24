@@ -39,6 +39,8 @@ const (
 // A struct written as a single value, such as a util.MaskedString, gets no flags
 // for its fields, which are not keys of the config. It has a flag only if sflags
 // takes it as one value, so a secret comes from the file or the environment.
+//
+// A map gets no flag either, and is read from the file.
 func registerConfigFlags(dst *pflag.FlagSet, cfg any, opts ...sflags.OptFunc) error {
 	generated := pflag.NewFlagSet("generated", pflag.ContinueOnError)
 	if err := gpflag.ParseTo(cfg, generated, opts...); err != nil {
@@ -103,6 +105,12 @@ func walkConfigFlags(t reflect.Type, flagPrefix string, keyPath []string, explic
 			fieldKey = append(append([]string{}, keyPath...), msName)
 		}
 
+		if !field.Anonymous && isMapField(field.Type) {
+			out[flagName] = configFlag{drop: true}
+
+			continue
+		}
+
 		if flagName != "" && generated.Lookup(flagName) != nil {
 			name := flagName
 			if !fieldExplicit {
@@ -144,6 +152,18 @@ func sflagsName(field reflect.StructField, prefix string, opts []sflags.OptFunc)
 	}
 
 	return flags[0].Name, true
+}
+
+// isMapField reports whether a field of type t is a map, or a pointer to one.
+// A map has no flag: viper hands the flag's text, set or not, to the decoder
+// as a string, which cannot become a map. It is read from the file, as one
+// environment variable cannot express it either.
+func isMapField(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	return t.Kind() == reflect.Map
 }
 
 // isLeafField reports whether a field of type t is a struct, or a pointer to

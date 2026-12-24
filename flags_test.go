@@ -262,3 +262,58 @@ func TestInitConfig_ASecretWithoutAFlagReadsTheEnvironment(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "from-env", cfg.Identity.ClientSecret.UnmaskedString())
 }
+
+type linksBlock struct {
+	Links map[string]string `desc:"links by code" mapstructure:"links"`
+}
+
+type mapFlagConfig struct {
+	Defaults linksBlock        `mapstructure:"defaults"`
+	Labels   map[string]string `desc:"labels by name" mapstructure:"labels"`
+	Name     string            `desc:"a plain field" mapstructure:"name"`
+}
+
+func newMapFlagCmd(run func(context.Context, *mapFlagConfig) error) *cobra.Command {
+	return cli.NewCommand(&cobra.Command{Use: "testapp"}, run, &mapFlagConfig{})
+}
+
+// A map is written in the file, not on the command line: one flag cannot
+// express it, as one environment variable cannot.
+func TestNewCommand_AMapHasNoFlag(t *testing.T) {
+	t.Parallel()
+	cmd := newMapFlagCmd(func(context.Context, *mapFlagConfig) error { return nil })
+
+	assert.Nil(t, cmd.Flags().Lookup("labels"))
+	assert.Nil(t, cmd.Flags().Lookup("defaults-links"))
+	assert.NotNil(t, cmd.Flags().Lookup("name"), "a sibling keeps its flag")
+}
+
+func TestInitConfig_AMapIsReadFromTheFileOrLeftEmpty(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		file       string
+		wantLabels map[string]string
+		wantLinks  map[string]string
+	}{
+		"left out": {file: "name: shop\n"},
+		"in the file": {
+			file:       "labels:\n  team: web\ndefaults:\n  links:\n    quota: https://example.test/plan\n",
+			wantLabels: map[string]string{"team": "web"},
+			wantLinks:  map[string]string{"quota": "https://example.test/plan"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := &mapFlagConfig{}
+			cmd := newMapFlagCmd(func(context.Context, *mapFlagConfig) error { return nil })
+			cmd.Flags().String("config", writeConfig(t, tc.file), "config file")
+
+			_, err := cli.InitConfig("dioad", "testapp", cmd, cfg, cli.WithoutLogging())
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantLabels, cfg.Labels)
+			assert.Equal(t, tc.wantLinks, cfg.Defaults.Links)
+		})
+	}
+}
