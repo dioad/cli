@@ -46,7 +46,7 @@ tag; its children are then prefixed with it.
 A variable sets its setting whether or not the config file lists the key,
 including a setting with no flag, such as a secret, and one inside an optional
 block. An empty variable sets nothing. A map, or a list of blocks, cannot be
-given by a variable.
+given by a variable. A map has no flag either: write it in the config file.
 
 Flags generated under older names, such as `--logging-level`, are still
 accepted as hidden, deprecated aliases.
