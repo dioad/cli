@@ -76,6 +76,39 @@ accepted as hidden, deprecated aliases.
 
 ## Renaming a key
 
-Renaming a key breaks existing files, and the strict decode rejects the old
-name. Until `cli` offers a key alias mechanism, rename a key in a release that
-says so, and have `Validate` report the old key's presence with the new name.
+To rename a key without breaking existing files, implement `cli.KeyRenamer` on
+the type of the whole config file and list the rename:
+
+```go
+func (c *Config) RenamedKeys() []configcheck.Rename {
+	return []configcheck.Rename{
+		{From: "events.event-broker.url", To: "events.broker-url"},
+		{From: "services[].type", To: "services[].kind", Values: map[string]string{"dns": "domain"}},
+	}
+}
+```
+
+`Values` lists values that changed along with the key. `From` can name a whole
+block. Add new renames to the end of the list, because they apply in order.
+Remove the old field from the struct: while it's there, its flag and
+environment variable set the old field and not the new one.
+
+The old name then works in a config file, a preset file, an environment
+variable and a flag:
+
+| Where | What the operator sees |
+|---|---|
+| Startup | A warning in the log for each old name in a file, a preset or a variable. |
+| `config validate` | The same warnings after the result. The file is still valid. |
+| `config show` | The same warnings at the top, and each value under its new key. |
+| An old flag | A message naming the new flag. The old flag isn't in `--help`. |
+
+- If a file sets both the old key and the new one, it's invalid, because either
+  could be the one that was meant.
+- If both the old variable and the new one are set, the new one is used, with a
+  warning.
+- A subcommand that reads part of the file into a smaller type gets the renames
+  from the type it passes to `cli.WithStrictConfigFile`.
+- `config example` and `config schema` list only the new names, so an editor
+  that uses the schema marks an old one as unknown.
+- `InitViperConfig` and `InitViperConfigWithFlagSet` don't apply renames.

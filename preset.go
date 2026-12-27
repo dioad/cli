@@ -19,6 +19,8 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/dioad/config/configcheck"
 )
 
 const (
@@ -302,6 +304,21 @@ func splitPresetNames(entries []string) []string {
 type appliedPreset struct {
 	name string
 	keys []string
+	// warnings are the old keys the preset uses.
+	warnings []configcheck.Finding
+}
+
+// presetWarnings returns the warnings of every preset in applied, each naming
+// its preset.
+func presetWarnings(applied []appliedPreset) []configcheck.Finding {
+	var warnings []configcheck.Finding
+	for _, a := range applied {
+		for _, w := range a.warnings {
+			warnings = append(warnings, configcheck.Finding{Message: fmt.Sprintf("preset %s: %s", a.name, w)})
+		}
+	}
+
+	return warnings
 }
 
 // explicitKeyContextKey carries the function ExplicitKey calls.
@@ -319,8 +336,9 @@ func ExplicitKey(ctx context.Context, key string) bool {
 
 // apply sets the values of the default presets and then the named presets as
 // defaults in v, in order. explicit reports whether a key was set by a flag,
-// the environment or the config file.
-func (s *PresetSet) apply(ctx context.Context, v *viper.Viper, names []string, explicit func(string) bool) ([]appliedPreset, error) {
+// the environment or the config file. Old keys in a preset are moved to their
+// new names by renames.
+func (s *PresetSet) apply(ctx context.Context, v *viper.Viper, names []string, explicit func(string) bool, renames []configcheck.Rename) ([]appliedPreset, error) {
 	named := make([]*Preset, 0, len(names))
 	for _, name := range names {
 		p := s.lookup(name)
@@ -358,13 +376,17 @@ func (s *PresetSet) apply(ctx context.Context, v *viper.Viper, names []string, e
 			}
 			values = mergeKeys(values, flattenKeys(computed))
 		}
+		values, warnings, err := renamePreset(values, renames)
+		if err != nil {
+			return nil, fmt.Errorf("preset %q: %w", p.Name, err)
+		}
 		keys := make([]string, 0, len(values))
 		for key, value := range values {
 			v.SetDefault(key, value)
 			keys = append(keys, key)
 		}
 		slices.Sort(keys)
-		applied = append(applied, appliedPreset{name: p.Name, keys: keys})
+		applied = append(applied, appliedPreset{name: p.Name, keys: keys, warnings: warnings})
 	}
 
 	return applied, nil

@@ -3,7 +3,7 @@ module github.com/dioad/cli
 go 1.26.0
 
 require (
-	github.com/dioad/config v0.4.0
+	github.com/dioad/config v0.4.1
 	github.com/dioad/util v0.9.0
 	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/mitchellh/go-homedir v1.1.0
