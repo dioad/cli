@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -232,11 +231,17 @@ func addFlag(dst *pflag.FlagSet, f *pflag.Flag, info configFlag) error {
 		return nil
 	}
 
-	alias := dst.VarPF(f.Value, f.Name, "", f.Usage)
-	alias.NoOptDefVal = f.NoOptDefVal
-	alias.Hidden = true
-	alias.Deprecated = fmt.Sprintf("use --%s", name)
-	alias.Annotations = map[string][]string{aliasOfAnnotation: {name}}
+	addAlias(dst, added, f.Name, f.Value)
 
 	return nil
+}
+
+// addAlias registers name on dst as a hidden, deprecated alias of canonical
+// that sets value.
+func addAlias(dst *pflag.FlagSet, canonical *pflag.Flag, name string, value pflag.Value) {
+	alias := dst.VarPF(value, name, "", canonical.Usage)
+	alias.NoOptDefVal = canonical.NoOptDefVal
+	alias.Hidden = true
+	alias.Deprecated = "use --" + canonical.Name
+	alias.Annotations = map[string][]string{aliasOfAnnotation: {canonical.Name}}
 }

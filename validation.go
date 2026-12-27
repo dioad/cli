@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -28,8 +29,10 @@ type runOptions struct {
 	// checkFile strictly decodes the config file's settings into the
 	// file's own type.
 	checkFile func(settings map[string]any) error
-	validate  bool
-	presets   *PresetSet
+	// renames are the renamed keys of the file's own type.
+	renames  []configcheck.Rename
+	validate bool
+	presets  *PresetSet
 }
 
 type runOptionsContextKey struct{}
@@ -76,12 +79,22 @@ func withRunOption(set func(*runOptions)) CommandOpt {
 //
 // A key whose value is null or an empty map is not reported: viper drops
 // such keys when it reads the file, so they carry no settings to lose.
+//
+// If F is a KeyRenamer, the old names of its renamed keys are accepted, and
+// apply to the command's own config type too.
 func WithStrictConfigFile[F any]() CommandOpt {
-	return withRunOption(func(o *runOptions) {
+	renames := renamesOf(new(F))
+	strict := withRunOption(func(o *runOptions) {
 		o.checkFile = func(settings map[string]any) error {
 			return configcheck.Decode(settings, new(F))
 		}
+		o.renames = renames
 	})
+
+	return func(cmd *cobra.Command) {
+		addRenamedFlags(cmd.Flags(), renames)
+		strict(cmd)
+	}
 }
 
 // WithConfigValidation makes CobraRunE call Validate on the loaded
@@ -100,55 +113,100 @@ func WithConfigValidation() CommandOpt {
 // Flags and environment variables are not applied. As with
 // WithStrictConfigFile, keys with a null or empty-map value are not
 // reported.
+//
+// If out is a KeyRenamer, the old names of its renamed keys are accepted. Use
+// ValidateConfigFile to have them reported.
 func DecodeConfigFile(path string, out any) error {
-	return decodeConfigFile(path, out, validateConfigFileOptions{})
+	_, err := decodeConfigFile(path, out, validateConfigFileOptions{})
+
+	return err
 }
 
 // decodeConfigFile is DecodeConfigFile with, when options name an app, the
 // environment variable overrides InitConfig applies for that app name, and
 // when they carry presets, the presets they choose. The environment sets only
 // keys of out's type, so it cannot fail the unknown-key check; a preset's keys
-// are checked, as the config they build is.
-func decodeConfigFile(path string, out any, options validateConfigFileOptions) error {
+// are checked, as the config they build is. It returns a warning for each old
+// name of a renamed key.
+func decodeConfigFile(path string, out any, options validateConfigFileOptions) ([]configcheck.Finding, error) {
 	v := viper.New()
+	renames := renamesOf(out)
+	var keys []string
 	if options.envPrefix != "" {
 		configureEnv(v, options.envPrefix)
-		if _, err := bindEnvKeys(v, reflect.TypeOf(out)); err != nil {
-			return err
+		var err error
+		if keys, err = bindEnvKeys(v, reflect.TypeOf(out)); err != nil {
+			return nil, err
 		}
 	}
-	v.SetConfigFile(path)
-	if err := v.ReadInConfig(); err != nil {
-		return fmt.Errorf("reading config file: %w", err)
+
+	warnings, err := readRenamed(v, configPath(path), renames)
+	conflicts, _ := errors.AsType[*configcheck.Error](err)
+	if err != nil && conflicts == nil {
+		return nil, fmt.Errorf("reading config file: %w", err)
 	}
+
+	if options.envPrefix != "" {
+		_, oldVariables, err := applyOldVariables(v, options.envPrefix, keys, renames)
+		if err != nil {
+			return nil, err
+		}
+		warnings = append(warnings, oldVariables...)
+	}
+
 	if options.presets != nil {
 		names := options.presetNames
 		if len(names) == 0 {
 			names = presetNames(v, pflag.NewFlagSet("", pflag.ContinueOnError))
 		}
 		names = append(slices.Clone(names), options.presetExtra...)
-		if _, err := options.presets.apply(context.Background(), v, names, v.IsSet); err != nil {
-			return err
+		applied, err := options.presets.apply(context.Background(), v, names, v.IsSet, renames)
+		if err != nil {
+			return nil, err
 		}
-		settings := v.AllSettings()
-		delete(settings, PresetKey)
-
-		return configcheck.Decode(settings, out)
+		warnings = append(warnings, presetWarnings(applied)...)
 	}
-	return configcheck.Decode(v.AllSettings(), out)
+
+	settings := v.AllSettings()
+	if options.presets != nil {
+		delete(settings, PresetKey)
+	}
+
+	return warnings, withConflicts(conflicts, configcheck.Decode(settings, out))
+}
+
+// withConflicts adds the findings of conflicts, if any, to err, the result of
+// checking the same settings.
+func withConflicts(conflicts *configcheck.Error, err error) error {
+	if conflicts == nil {
+		return err
+	}
+	if _, isFindings := errors.AsType[*configcheck.Error](err); err != nil && !isFindings {
+		return err
+	}
+	all := configcheck.NewCollector()
+	all.Add(conflicts)
+	all.Add(err)
+
+	return all.Err()
 }
 
 // checkConfigFile runs check over the settings of the config file
-// InitConfig would read for cmd, returning the file's path and check's
-// result. It returns no error when the file cannot be read, leaving
+// InitConfig would read for cmd, with renames applied, returning the file's
+// path and check's result. It returns no error when the file cannot be read, leaving
 // InitConfig to report that.
-func checkConfigFile(orgName, appName string, cmd *cobra.Command, check func(map[string]any) error) (string, error) {
+func checkConfigFile(orgName, appName string, cmd *cobra.Command, renames []configcheck.Rename, check func(map[string]any) error) (string, error) {
 	v := viper.New()
 	configureConfigFile(v, orgName, appName, cmd)
 	if err := v.ReadInConfig(); err != nil {
 		return "", nil //nolint:nilerr // InitConfig reads the same file and reports the error.
 	}
-	return v.ConfigFileUsed(), check(v.AllSettings())
+	settings, _, err := configcheck.ApplyRenames(v.AllSettings(), renames)
+	conflicts, _ := errors.AsType[*configcheck.Error](err)
+	if err != nil && conflicts == nil {
+		return v.ConfigFileUsed(), err
+	}
+	return v.ConfigFileUsed(), withConflicts(conflicts, check(settings))
 }
 
 // ignoringPreset returns the strict file check, without the file's preset

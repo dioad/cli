@@ -276,6 +276,13 @@ Example:
 MYAPP_LOG_LEVEL=debug MYAPP_PORT=9000 ./myapp
 ```
 
+### Renamed keys
+
+When you rename a config key, implement `cli.KeyRenamer` on the config type to
+keep the old name working in files, presets, environment variables and flags.
+Each old name in use is reported as a warning. See
+[Renaming a key](doc/config-keys.md#renaming-a-key).
+
 ### Presets
 
 A preset is a named group of settings that belong together, such as an

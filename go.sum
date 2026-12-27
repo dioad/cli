@@ -1,6 +1,6 @@
 github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
-github.com/dioad/config v0.4.0 h1:m5hdTVX83JdTdj2+EU6vCfEd6SOtwkomPYwKIGOOhW0=
-github.com/dioad/config v0.4.0/go.mod h1:LbyFPr8BF/J28+NkTI+uRGCXHmEUnR7LRTzNr6J5KOU=
+github.com/dioad/config v0.4.1 h1:cZT+kGXuoBrw4QSKvkAh6i3DUxhTCMImszqrI9Vb52M=
+github.com/dioad/config v0.4.1/go.mod h1:LbyFPr8BF/J28+NkTI+uRGCXHmEUnR7LRTzNr6J5KOU=
 github.com/dioad/generics v0.0.9 h1:886ArS3vNm+c6usRuQmEhhyqxVLbJSdM5NMPnM49Ya8=
 github.com/dioad/generics v0.0.9/go.mod h1:NFn4N/41m2Ln8xjKm6c9ieZQeKohyCEg0RfQg34aVRg=
 github.com/dioad/util v0.9.0 h1:VtNfpG4S6Snfo7Nr5KQ1jH4PJM1rHtZdHBoEKwv+fEw=

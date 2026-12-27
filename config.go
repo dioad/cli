@@ -8,6 +8,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/go-viper/mapstructure/v2"
@@ -154,6 +155,9 @@ func WithoutWatchConfig() InitConfigOption {
 // as "_", sets any setting of cfg, including one no flag or config file
 // mentions and one inside an optional (pointer) block. An empty variable sets
 // nothing. A map, or a list of blocks, cannot be given by a variable.
+//
+// If cfg is a KeyRenamer, the old names of its renamed keys still work, and
+// each one in use is logged as a warning.
 func InitConfig(orgName, appName string, cmd *cobra.Command, cfg any, opts ...InitConfigOption) (*CommonConfig, error) {
 	options := defaultInitConfigOptions()
 	for _, o := range opts {
@@ -176,22 +180,37 @@ func InitConfig(orgName, appName string, cmd *cobra.Command, cfg any, opts ...In
 
 	// Register every setting's key, so its variable is read whether or not
 	// the config file or a flag mentions it.
+	var keys []string
 	for _, target := range []any{&CommonConfig{}, cfg} {
-		if _, err = bindEnvKeys(v, reflect.TypeOf(target)); err != nil {
-			return nil, err
+		targetKeys, bindErr := bindEnvKeys(v, reflect.TypeOf(target))
+		if bindErr != nil {
+			return nil, bindErr
 		}
+		keys = append(keys, targetKeys...)
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+
+	runOpts := runOptionsFromContext(cmd.Context())
+	renames := runOpts.renames
+	if renames == nil {
+		renames = renamesOf(cfg)
 	}
 
-	configureConfigFile(v, orgName, appName, cmd)
-
-	err = readConfigFile(v)
+	deprecated, err := readConfigFile(v, func(v *viper.Viper) { configureConfigFile(v, orgName, appName, cmd) }, renames)
 	if err != nil {
 		return nil, err
 	}
 
+	_, oldVariables, err := applyOldVariables(v, appName, keys, renames)
+	if err != nil {
+		return nil, err
+	}
+	deprecated = append(deprecated, oldVariables...)
+
 	var applied []appliedPreset
-	if presets := runOptionsFromContext(cmd.Context()).presets; presets != nil {
-		applied, err = presets.apply(cmd.Context(), v, presetNames(v, cmd.Flags()), v.IsSet)
+	if runOpts.presets != nil {
+		applied, err = runOpts.presets.apply(cmd.Context(), v, presetNames(v, cmd.Flags()), v.IsSet, renames)
 		if err != nil {
 			return nil, err
 		}
@@ -208,6 +227,7 @@ func InitConfig(orgName, appName string, cmd *cobra.Command, cfg any, opts ...In
 		logging.ConfigureProcessLogging(c.Logging)
 	}
 	logApplied(applied)
+	logDeprecated(append(deprecated, presetWarnings(applied)...))
 
 	err = UnmarshalConfig(v, cfg)
 	if err != nil {
@@ -264,17 +284,18 @@ func configureConfigFile(v *viper.Viper, orgName, appName string, cmd *cobra.Com
 	v.SetConfigType("yaml")
 }
 
-// readConfigFile reads the file v is configured for. Not finding a file on
-// the search path is not an error.
-func readConfigFile(v *viper.Viper) error {
-	err := v.ReadInConfig()
+// readConfigFile reads into v the file configure points it at, with renames
+// applied, and returns a warning for each old key. Not finding a file on the
+// search path is not an error.
+func readConfigFile(v *viper.Viper, configure func(*viper.Viper), renames []configcheck.Rename) ([]configcheck.Finding, error) {
+	warnings, err := readRenamed(v, configure, renames)
 	if err == nil {
-		return nil
+		return warnings, nil
 	}
 	if _, ok := errors.AsType[viper.ConfigFileNotFoundError](err); ok {
-		return nil
+		return nil, nil
 	}
-	return fmt.Errorf("fatal error reading config file: %w", err)
+	return nil, fmt.Errorf("fatal error reading config file: %w", err)
 }
 
 // UnmarshalConfig unmarshals Viper configuration into the provided struct with custom decode hooks.
@@ -599,7 +620,7 @@ func CobraRunE[T any](execFunc func(context.Context, *T) error, opt ...CobraOpt[
 		var configFile string
 		var fileErr error
 		if runOpts.checkFile != nil {
-			configFile, fileErr = checkConfigFile(orgName, appName, cmd, ignoringPreset(runOpts))
+			configFile, fileErr = checkConfigFile(orgName, appName, cmd, runOpts.renames, ignoringPreset(runOpts))
 		}
 
 		_, err := InitConfig(orgName, appName, cmd, &cfg)

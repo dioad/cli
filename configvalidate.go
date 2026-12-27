@@ -100,24 +100,27 @@ func (o validateConfigFileOptions) mode() string {
 // as well. All are reported together. It returns an error if the file is
 // invalid or cannot be read.
 //
+// If cfg is a KeyRenamer, an old name of a renamed key is written as a warning,
+// which is not a problem and does not make the file invalid.
+//
 // Only the file is checked unless WithEnvOverrides is given. The result line
 // and the returned error say which.
 func ValidateConfigFile(w io.Writer, path string, cfg Validator, opts ...ValidateConfigFileOpt) error {
 	options := newValidateConfigFileOptions(opts)
 
-	findings, referenceErr, err := checkConfig(path, cfg, options)
+	warnings, findings, referenceErr, err := checkConfig(path, cfg, options)
 	if err != nil {
 		return err
 	}
 
 	report := newValidationReport(path, findings.Findings(), referenceErr)
 	if report.problems == 0 {
-		_, err = fmt.Fprintf(w, "%s is valid (%s)\n", path, options.mode())
+		_, err = fmt.Fprintf(w, "%s is valid (%s)\n%s", path, options.mode(), warningText(warnings))
 
 		return err
 	}
 
-	if _, err = io.WriteString(w, report.text); err != nil {
+	if _, err = io.WriteString(w, report.text+warningText(warnings)); err != nil {
 		return err
 	}
 
@@ -139,8 +142,10 @@ func ValidateConfigFile(w io.Writer, path string, cfg Validator, opts ...Validat
 // Because a *FileError may itself wrap a *configcheck.Error, errors.As finds
 // that one when the config itself has no problem. To tell them apart, range
 // over the joined errors (Unwrap() []error) and test each one's type.
+//
+// An old name of a renamed key is not a problem, so it is not returned.
 func CheckConfigFile(path string, cfg Validator, opts ...ValidateConfigFileOpt) error {
-	findings, referenceErr, err := checkConfig(path, cfg, newValidateConfigFileOptions(opts))
+	_, findings, referenceErr, err := checkConfig(path, cfg, newValidateConfigFileOptions(opts))
 	if err != nil {
 		return err
 	}
@@ -167,13 +172,29 @@ func newValidateConfigFileOptions(opts []ValidateConfigFileOpt) validateConfigFi
 	return options
 }
 
+// warningText lays out warnings as "config validate" prints them after its
+// result.
+func warningText(warnings []configcheck.Finding) string {
+	if len(warnings) == 0 {
+		return ""
+	}
+
+	var text strings.Builder
+	text.WriteString("Deprecated settings, which still work:\n")
+	for _, w := range warnings {
+		text.WriteString("  " + w.String() + "\n")
+	}
+
+	return text.String()
+}
+
 // checkConfig is the check ValidateConfigFile and CheckConfigFile share. It
-// returns the findings of the decode and of Validate and CheckReferences, and
+// returns a warning for each old name of a renamed key, the findings of the decode and of Validate and CheckReferences, and
 // the error CheckReferences returned. err means the file could not be checked.
-func checkConfig(path string, cfg Validator, options validateConfigFileOptions) (findings *configcheck.Collector, referenceErr, err error) {
-	err = decodeConfigFile(path, cfg, options)
+func checkConfig(path string, cfg Validator, options validateConfigFileOptions) (warnings []configcheck.Finding, findings *configcheck.Collector, referenceErr, err error) {
+	warnings, err = decodeConfigFile(path, cfg, options)
 	if _, isFindings := errors.AsType[*configcheck.Error](err); err != nil && !isFindings {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	findings = configcheck.NewCollector()
@@ -184,7 +205,7 @@ func checkConfig(path string, cfg Validator, options validateConfigFileOptions) 
 		referenceErr = rc.CheckReferences(findings)
 	}
 
-	return findings, referenceErr, nil
+	return warnings, findings, referenceErr, nil
 }
 
 type validationReport struct {

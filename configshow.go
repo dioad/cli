@@ -14,6 +14,8 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/dioad/config/configcheck"
 )
 
 // Where a value shown by "config show" came from.
@@ -103,31 +105,43 @@ func showConfig(w io.Writer, path string, cfg any, options validateConfigFileOpt
 		}
 	}
 
+	renames := renamesOf(cfg)
 	var fileKeys []string
+	var deprecated []configcheck.Finding
 	if path != "" {
-		v.SetConfigFile(path)
-		if err := v.ReadInConfig(); err != nil {
+		var err error
+		if deprecated, err = readRenamed(v, configPath(path), renames); err != nil {
 			return fmt.Errorf("reading config file: %w", err)
 		}
 		fileOnly := viper.New()
-		fileOnly.SetConfigFile(path)
-		if err := fileOnly.ReadInConfig(); err != nil {
+		if _, err = readRenamed(fileOnly, configPath(path), renames); err != nil {
 			return fmt.Errorf("reading config file: %w", err)
 		}
 		fileKeys = fileOnly.AllKeys()
 	}
 
-	s := &showSources{envPrefix: options.envPrefix, envKeys: envKeys, fileKeys: fileKeys, presetOf: map[string]string{}}
+	var oldVariables map[string]string
+	if options.envPrefix != "" {
+		used, warnings, err := applyOldVariables(v, options.envPrefix, envKeys, renames)
+		if err != nil {
+			return err
+		}
+		oldVariables = used
+		deprecated = append(deprecated, warnings...)
+	}
+
+	s := &showSources{envPrefix: options.envPrefix, envKeys: envKeys, oldVariables: oldVariables, fileKeys: fileKeys, presetOf: map[string]string{}}
 	if options.presets != nil {
 		names := options.presetNames
 		if len(names) == 0 {
 			names = presetNames(v, pflag.NewFlagSet("", pflag.ContinueOnError))
 		}
 		names = append(slices.Clone(names), options.presetExtra...)
-		applied, err := options.presets.apply(context.Background(), v, names, s.explicit)
+		applied, err := options.presets.apply(context.Background(), v, names, s.explicit, renames)
 		if err != nil {
 			return err
 		}
+		deprecated = append(deprecated, presetWarnings(applied)...)
 		for _, a := range applied {
 			for _, key := range a.keys {
 				s.presetOf[key] = a.name
@@ -141,6 +155,9 @@ func showConfig(w io.Writer, path string, cfg any, options validateConfigFileOpt
 
 	node := s.structNode(root, "")
 	node.HeadComment = "Effective configuration. Flags given to the service itself are not shown."
+	if text := strings.TrimSuffix(warningText(deprecated), "\n"); text != "" {
+		node.HeadComment += "\n" + text
+	}
 	out, err := yaml.Marshal(node)
 	if err != nil {
 		return fmt.Errorf("cli: rendering config: %w", err)
@@ -176,8 +193,11 @@ func isStringerStruct(v reflect.Value) bool {
 type showSources struct {
 	envPrefix string
 	envKeys   []string
-	fileKeys  []string
-	presetOf  map[string]string
+	// oldVariables names the environment variable that set a key, for a key
+	// set by one named after its old name.
+	oldVariables map[string]string
+	fileKeys     []string
+	presetOf     map[string]string
 	// listSource, inside a list, is where the list came from. The file's keys
 	// do not index lists, so an item's fields cannot be looked up.
 	listSource string
@@ -238,7 +258,7 @@ var textMarshaler = reflect.TypeFor[encoding.TextMarshaler]()
 // explicit reports whether key was set by the environment or the file, which
 // is what a preset's Compute function may ask.
 func (s *showSources) explicit(key string) bool {
-	return s.fromEnv(key) || hasKey(s.fileKeys, key)
+	return s.oldVariables[key] != "" || s.fromEnv(key) || hasKey(s.fileKeys, key)
 }
 
 // fromEnv reports whether key's environment variable gives it its value. It
@@ -259,6 +279,9 @@ func (s *showSources) source(key string) string {
 	}
 	if s.fromEnv(key) {
 		return sourceEnv + " " + envVarName(s.envPrefix, key)
+	}
+	if name := s.oldVariables[key]; name != "" {
+		return sourceEnv + " " + name
 	}
 	if hasKey(s.fileKeys, key) {
 		return sourceFile

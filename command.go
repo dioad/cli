@@ -17,13 +17,16 @@ import (
 //
 // A flag is named after its field's mapstructure key path, so --log-level sets
 // log.level; see registerConfigFlags. Set a flag tag name on a field to choose
-// its flag name instead.
+// its flag name instead. If the config is a KeyRenamer, a flag is also accepted
+// under the names its key had, hidden and deprecated.
 func NewCommand[T any](cmd *cobra.Command, runFunc func(context.Context, *T) error, defaultConfig *T, opts ...CommandOpt) *cobra.Command {
 	cmd.RunE = CobraRunE(runFunc)
 
 	if err := registerConfigFlags(cmd.Flags(), defaultConfig, sflags.InheritDeprecated(), sflags.InheritHidden()); err != nil {
 		panic(fmt.Sprintf("cli: failed to register flags from config type: %v", err))
 	}
+
+	addRenamedFlags(cmd.Flags(), renamesOf(defaultConfig))
 
 	for _, opt := range opts {
 		opt(cmd)
