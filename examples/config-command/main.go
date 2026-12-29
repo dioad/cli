@@ -21,22 +21,21 @@ import (
 // its flag's help text, its comment in "config example" and its description in
 // "config schema".
 type Config struct {
-	Greeting   string        `desc:"what to say" mapstructure:"greeting"`
-	Repeat     int           `desc:"how many times to say it" mapstructure:"repeat"`
-	DrainDelay time.Duration `desc:"how long to keep running after a stop request" mapstructure:"drain-delay"`
-	Management Management    `mapstructure:"management"`
-}
-
-// Management is a nested block: its keys are management.listen-address in the
-// file and --management-listen-address on the command line.
-type Management struct {
-	ListenAddress string `desc:"address of the management listener" mapstructure:"listen-address"`
+	Greeting                string        `desc:"what to say" mapstructure:"greeting"`
+	Repeat                  int           `desc:"how many times to say it" mapstructure:"repeat"`
+	ShutdownDrainDelay      time.Duration `desc:"how long to keep running after a stop request" mapstructure:"shutdown-drain-delay"`
+	ManagementListenAddress string        `desc:"address of the management listener" mapstructure:"management-listen-address"`
 }
 
 // NewConfig returns the configuration with its defaults set, which is what
 // "config example" shows.
 func NewConfig() *Config {
-	return &Config{Greeting: "hello", Repeat: 1, DrainDelay: 5 * time.Second, Management: Management{ListenAddress: "127.0.0.1:4444"}}
+	return &Config{
+		Greeting:                "hello",
+		Repeat:                  1,
+		ShutdownDrainDelay:      5 * time.Second,
+		ManagementListenAddress: "127.0.0.1:4444",
+	}
 }
 
 // Validate rejects settings the service cannot run with. "config validate"

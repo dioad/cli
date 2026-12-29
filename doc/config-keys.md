@@ -14,18 +14,24 @@ A runnable service that follows these rules, with `config validate`,
 | Setting | Key | Notes |
 |---|---|---|
 | Logging | `log.*` | `log.level`, `log.file`, `log.use-local-time`, and so on. Provided by `cli.CommonConfig`. |
-| Management listener | `management.*` | A nested block with its own `listen-address` and `tls-server`, for health, metrics and status. |
+| Management listener | `management-listen-address` | Address for health, metrics and status. An empty address disables the listener. |
+| TLS for the management listener | `management-tls-server` | TLS settings for this listener. |
+| Unauthenticated management listener beyond loopback | `management-allow-unauthenticated-non-loopback` | Allows this listener to bind beyond loopback without client authentication. |
+| PROXY protocol on the management listener | `management-enable-proxy-protocol` | Accept a PROXY protocol header from the upstream proxy. |
+| Prometheus metrics | `enable-prometheus-metrics` | Serve metrics on the management listener. |
+| Diagnostics | `enable-debug` | Expose pprof and verbose diagnostics for development. |
 | TLS for a listener | `tls-server` | Not `tls-server-config`: the type says it is config. |
 | TLS for an outbound connection | `tls-client` | Not `tls-client-config`. |
-| Time to keep serving after a stop request | `drain-delay` | One key, a duration (`5s`). A load balancer sees the service not ready for this long before it stops. |
+| Time to keep serving after a stop request | `shutdown-drain-delay` | A duration (`5s`) between failing readiness and closing the listeners. |
+| Event broker | `event-broker` | A block with `broker-url` and `tls-client`, shared by the eventbroker SDK's `service.PublisherConfig` and `service.SubscriberConfig`. |
 | Named groups of settings | `preset` | A list of preset names (`preset: [nonprod]`), also `--preset a,b` and `<APP>_PRESET`. Presets set keys below the file, the environment and flags. See [Presets](../README.md#presets). |
 | Listening without authentication | `allow-unauthenticated`, and `allow-unauthenticated-non-loopback` | The second, narrower key lets a listener that is not on loopback run without authentication. Without it, such a listener is rejected unless the TLS config requires client certificates. Set it only when the network in front of the listener is trusted. |
 
-`connect` implements `tls-server`, `tls-client`, `drain-delay`, `management.*`
-and `allow-unauthenticated-non-loopback`. It has no plain
-`allow-unauthenticated` key: the agent's management listener is controlled by
-`local-auth-disabled`. A service that needs the broader setting should use
-`allow-unauthenticated` and say what it covers.
+To use the management and shutdown keys, embed
+[`http.OperationsConfig`](https://pkg.go.dev/github.com/dioad/net/http#OperationsConfig)
+with `mapstructure:",squash"`, as `connect-server` does. This puts the keys at
+the top level. The `connect` agent has a separate `management` block for its
+own local listener, which it converts to `OperationsConfig`.
 
 ## Keys, flags and environment variables
 
@@ -34,7 +40,7 @@ A setting has one name, derived from its config key:
 | Config key | Flag | Environment variable (`<APP>` is the app name) |
 |---|---|---|
 | `log.level` | `--log-level` | `<APP>_LOG_LEVEL` |
-| `management.listen-address` | `--management-listen-address` | `<APP>_MANAGEMENT_LISTEN_ADDRESS` |
+| `management-listen-address` | `--management-listen-address` | `<APP>_MANAGEMENT_LISTEN_ADDRESS` |
 | `cors-allowed-origins` | `--cors-allowed-origins` | `<APP>_CORS_ALLOWED_ORIGINS` |
 
 `cli.NewCommand` names a flag after its field's `mapstructure` key path, and
